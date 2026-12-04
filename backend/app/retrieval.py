@@ -15,8 +15,7 @@ RRF_K = 60
 _SELECT = """
 SELECT k.id, d.filename, k.page, k.content, 1 - (k.embedding <=> %(vector)s::vector) AS similarity
 FROM chunks k
-JOIN documents d ON d.id = k.document_id AND d.status = 'ready'
-JOIN collections c ON c.id = d.collection_id AND c.slug = %(slug)s
+JOIN documents d ON d.id = k.document_id AND d.status = 'ready' AND d.collection_id = %(collection_id)s
 """
 
 VECTOR_SQL = _SELECT + """
@@ -49,7 +48,7 @@ class Hit:
 @dataclass
 class Retrieval:
     best_similarity: float
-    ranked: list[Hit]  # les TOP_K après fusion, avant le garde-fou (utile pour le debug)
+    ranked: list[Hit]  # les k premiers après fusion, avant le garde-fou (utile pour le debug)
 
     @property
     def relevant(self) -> bool:
@@ -81,11 +80,12 @@ def rrf(*rankings: list[int], k: int = RRF_K) -> list[tuple[int, float]]:
     return sorted(scores.items(), key=lambda pair: (-pair[1], pair[0]))
 
 
-def search(slug: str, question: str) -> Retrieval:
+def search_documents(collection_id: int | None, query: str, k: int) -> Retrieval:
+    """Les k meilleurs passages d'une collection. Ne contrôle pas l'accès : à faire avant d'appeler."""
     params = {
-        "slug": slug,
-        "vector": str(llm.embed_query(question)),
-        "words": any_word_query(question),
+        "collection_id": collection_id,
+        "vector": str(llm.embed_query(query)),
+        "words": any_word_query(query),
         "limit": CANDIDATES,
     }
     with db.connect() as conn:
@@ -99,7 +99,7 @@ def search(slug: str, question: str) -> Retrieval:
     rows = {row["id"]: row for row in by_vector + by_text}
     vector_ranks = {row["id"]: i for i, row in enumerate(by_vector, start=1)}
     text_ranks = {row["id"]: i for i, row in enumerate(by_text, start=1)}
-    fused = rrf(list(vector_ranks), list(text_ranks))[: config.TOP_K]
+    fused = rrf(list(vector_ranks), list(text_ranks))[:k]
     return Retrieval(
         best_similarity=by_vector[0]["similarity"] if by_vector else 0.0,
         ranked=[
@@ -112,3 +112,11 @@ def search(slug: str, question: str) -> Retrieval:
             for i, score in fused
         ],
     )
+
+
+def search(slug: str, question: str) -> Retrieval:
+    """Pour la ligne de commande et l'évaluation, qui désignent une collection par son nom court."""
+    with db.connect() as conn:
+        row = conn.execute("SELECT id FROM collections WHERE slug = %s", (slug,)).fetchone()
+    # Nom inconnu : aucun passage ne correspond à NULL, le résultat est vide.
+    return search_documents(row[0] if row else None, question, config.TOP_K)

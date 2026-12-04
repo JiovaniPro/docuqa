@@ -1,6 +1,7 @@
 """Couche LLM : chat Gemini (secours Groq), embeddings Gemini, retries et journal llm_calls."""
 
 import logging
+import socket
 import threading
 import time
 from functools import lru_cache
@@ -18,6 +19,8 @@ log = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3  # par fournisseur, sur 429 et 5xx
 TIMEOUT_ATTEMPTS = 2  # un délai dépassé coûte cher à l'utilisateur : un seul nouvel essai
+# Connexion impossible ou coupée. Par le nom, comme les délais : httpx et httpx2 ont chacun leurs classes.
+NETWORK_ERRORS = ("ConnectError", "ReadError", "WriteError", "RemoteProtocolError")
 EMBED_BATCH = 50
 
 
@@ -77,10 +80,13 @@ def is_timeout(exc: BaseException | None) -> bool:
 
 
 def is_retryable(exc: BaseException | None) -> bool:
-    """429 (quota), 5xx ou délai dépassé. LangChain enveloppe les erreurs : on remonte les causes."""
+    """429 (quota), 5xx, panne réseau ou délai dépassé. LangChain enveloppe les erreurs : on remonte
+    les causes."""
     if is_timeout(exc):
         return True
     while exc is not None:
+        if isinstance(exc, (ConnectionError, socket.gaierror)) or type(exc).__name__ in NETWORK_ERRORS:
+            return True
         for attr in ("status_code", "code"):
             status = getattr(exc, attr, None)
             if isinstance(status, int):
@@ -120,7 +126,7 @@ def _record(operation, provider, model, started, result=None, error=None) -> Non
 
 
 def _call(operation, provider, model, fn, attempts=None, base_wait=1, log_success=True):
-    """Exécute fn avec backoff sur 429/5xx/délai dépassé. Chaque tentative = une ligne dans llm_calls."""
+    """Exécute fn avec backoff sur 429/5xx/panne réseau/délai dépassé. Chaque tentative = une ligne dans llm_calls."""
     # Backoff exponentiel : on attend 1 s puis 2 s... pour laisser le quota ou le serveur se rétablir.
     limit, timeouts = attempts or MAX_ATTEMPTS, 0
 
@@ -156,7 +162,7 @@ def _unavailable() -> LLMUnavailable:
 
 
 def _with_fallback(run, fallback=True):
-    """run(provider, model, client_factory) avec Gemini, puis avec Groq si 429/5xx/délai dépassé."""
+    """run(provider, model, client_factory) avec Gemini, puis avec Groq si l'erreur est passagère."""
     try:
         return run("gemini", config.LLM_MODEL, _gemini)
     except Exception as exc:

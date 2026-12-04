@@ -1,6 +1,6 @@
 # Posts de lancement
 
-Brouillons à relire et à ajuster à votre voix. Remplacez `<URL_DU_DEPOT>`.
+Brouillons à relire et à ajuster à votre voix.
 
 ## Version courte
 
@@ -14,7 +14,7 @@ de petits documents fictifs.
 
 La leçon principale : « ça a l'air de marcher » ne veut rien dire tant qu'on n'a pas mesuré.
 
-Démo en ligne : bientôt. Le code : <URL_DU_DEPOT>
+Démo en ligne : bientôt. Le code : https://github.com/JiovaniPro/docuqa
 
 Quelle question poseriez-vous en premier à vos propres documents ?
 
@@ -50,7 +50,7 @@ sauvegardes, et un modèle de secours quand le premier ne répond plus.
 Vous pouvez créer un espace privé et l'essayer avec vos propres documents (non confidentiels : la démo
 repose sur des offres gratuites). L'espace est supprimé après 7 jours.
 
-Démo en ligne : bientôt. Le code et le rapport d'évaluation : <URL_DU_DEPOT>
+Démo en ligne : bientôt. Le code et le rapport d'évaluation : https://github.com/JiovaniPro/docuqa
 
 Prochaine étape : en faire la mémoire d'un agent commercial. Si vous travaillez sur ce sujet, ou si
 vous avez une idée de cas d'usage dans votre entreprise, écrivez-moi.

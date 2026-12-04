@@ -223,9 +223,9 @@ class ChatRequest(BaseModel):
 @app.post("/api/collections/{slug}/chat")
 @limiter.limit(lambda: config.CHAT_RATE_LIMIT)
 def chat_with_collection(request: Request, slug: str, body: ChatRequest):
-    collection_id(slug, request)  # 404 avant d'ouvrir le flux
+    cid = collection_id(slug, request)  # 404 avant d'ouvrir le flux
     return StreamingResponse(
-        chat.stream(slug, body.question, [m.model_dump() for m in body.history]),
+        chat.stream(cid, body.question, [m.model_dump() for m in body.history]),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},  # ni tampon ni compression
     )

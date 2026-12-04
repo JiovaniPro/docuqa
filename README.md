@@ -97,7 +97,7 @@ chevauchement, transformé en vecteurs (embeddings) puis enregistré dans Postgr
 Prérequis : Docker, et deux clés d'API gratuites (Google AI Studio et Groq).
 
 ```powershell
-git clone <URL_DU_DEPOT> docuqa; cd docuqa
+git clone https://github.com/JiovaniPro/docuqa docuqa; cd docuqa
 Copy-Item .env.example .env   # puis renseigner GOOGLE_API_KEY, GROQ_API_KEY et ACCESS_CODE
 docker compose up -d --build
 docker compose exec backend python -m scripts.seed

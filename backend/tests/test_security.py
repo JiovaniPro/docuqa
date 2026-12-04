@@ -1,7 +1,9 @@
 """Phase 8 : délais, redémarrage, limites de débit, code d'accès, CORS, fichiers."""
 
+import contextlib
 import io
 import socket
+import threading
 import zipfile
 
 import pytest
@@ -20,7 +22,7 @@ CODE = {"X-Access-Code": "code-de-test"}
 def client(monkeypatch):
     monkeypatch.setattr(config, "ACCESS_CODE", "code-de-test")
     monkeypatch.setattr(main, "collection_id", lambda *a, **k: 1)
-    monkeypatch.setattr(retrieval, "search", lambda slug, q: retrieval.Retrieval(0.0, []))
+    monkeypatch.setattr(retrieval, "search_documents", lambda *a: retrieval.Retrieval(0.0, []))
     monkeypatch.setattr(ingest, "register", lambda *a: 1)
     monkeypatch.setattr(ingest, "process", lambda *a: "ready")
     main.limiter.reset()
@@ -123,6 +125,76 @@ def test_every_llm_client_has_an_explicit_timeout(monkeypatch):
     finally:
         for cached in (llm._gemini, llm._groq, llm._embedder):
             cached.cache_clear()
+
+
+# ------------------------------------------------------------ erreurs réseau
+
+
+@pytest.fixture
+def cutting_server():
+    """Accepte la connexion puis raccroche sans répondre."""
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        with contextlib.suppress(OSError):  # fermeture du serveur en fin de test
+            while True:
+                conn, _ = server.accept()
+                conn.recv(1000)
+                conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    yield f"http://127.0.0.1:{server.getsockname()[1]}"
+    server.close()
+
+
+# DNS introuvable, connexion refusée, connexion coupée : de vraies pannes, les vraies exceptions.
+@pytest.fixture(params=["dns", "refusee", "coupee"])
+def broken_url(request, cutting_server):
+    return {
+        "dns": "http://hote-inexistant.invalid",
+        "refusee": "http://127.0.0.1:1",
+        "coupee": cutting_server,
+    }[request.param]
+
+
+def test_network_errors_are_retried_then_fall_back(broken_url, monkeypatch):
+    gemini = ChatGoogleGenerativeAI(
+        model="m", google_api_key="x", timeout=10, max_retries=1, base_url=broken_url
+    )
+
+    class Up:
+        def stream(self, messages):
+            return iter([AIMessageChunk(content="secours")])
+
+    rows = []
+    monkeypatch.setattr(llm, "_record", lambda op, provider, *a, error=None, **k: rows.append((provider, error is None)))
+    monkeypatch.setattr(llm, "_gemini", lambda t: gemini)
+    monkeypatch.setattr(llm, "_groq", lambda t: Up())
+    monkeypatch.setattr("tenacity.nap.time.sleep", lambda s: None)  # backoff sans attente
+    assert "".join(llm.stream_chat("q", operation="answer")) == "secours"
+    assert rows == [("gemini", False)] * llm.MAX_ATTEMPTS + [("groq", True)]
+
+
+def test_groq_and_embedding_network_errors_are_retryable(broken_url, monkeypatch):
+    groq = ChatGroq(model="m", api_key="x", timeout=10, max_retries=0, base_url=broken_url)
+    with pytest.raises(Exception) as caught:
+        groq.invoke("q")
+    assert llm.is_retryable(caught.value)
+
+    monkeypatch.setattr(config, "GOOGLE_API_KEY", "x")
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", broken_url)
+    llm._embedder.cache_clear()
+    try:
+        with pytest.raises(Exception) as caught:
+            llm._embedder().embed_query("q")
+        assert llm.is_retryable(caught.value)
+    finally:
+        llm._embedder.cache_clear()
+
+
+def test_client_side_errors_are_not_retried():
+    assert not llm.is_retryable(ValueError("modèle inconnu"))
+    assert not llm.is_retryable(FileNotFoundError())  # une OSError, mais pas réseau
 
 
 # ------------------------------------------------------------ redémarrage

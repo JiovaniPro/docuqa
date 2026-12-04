@@ -4,7 +4,7 @@ import json
 import logging
 import time
 
-from app import llm, retrieval
+from app import config, llm, retrieval
 
 log = logging.getLogger(__name__)
 
@@ -78,11 +78,11 @@ def event(name: str, data) -> str:
     return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def stream(slug: str, question: str, history: list[dict]):
+def stream(collection_id: int, question: str, history: list[dict]):
     started = time.perf_counter()
     try:
         search_question = standalone_question(question, history)
-        hits = retrieval.search(slug, search_question).hits
+        hits = retrieval.search_documents(collection_id, search_question, config.TOP_K).hits
         yield event("sources", sources_of(hits))
         if not hits:  # garde-fou : rien d'assez proche, on n'appelle pas le LLM de génération
             yield event("token", NOT_FOUND)

@@ -25,7 +25,9 @@ def client(monkeypatch):
 def found(monkeypatch, similarity):
     seen = []
     monkeypatch.setattr(
-        retrieval, "search", lambda slug, q: seen.append(q) or retrieval.Retrieval(similarity, [HIT])
+        retrieval,
+        "search_documents",
+        lambda cid, q, k: seen.append((cid, q, k)) or retrieval.Retrieval(similarity, [HIT]),
     )
     return seen
 
@@ -71,7 +73,7 @@ def test_follow_up_is_rewritten_with_last_six_messages(client, monkeypatch):
     )
     history = [{"role": "user", "content": f"message-{i}"} for i in range(8)]
     events = post(client, "Et là ?", history)
-    assert seen == ["Reformulée ?"]
+    assert seen == [(1, "Reformulée ?", config.TOP_K)]  # la collection contrôlée par la route
     assert events[-1][1]["search_question"] == "Reformulée ?"
     assert "message-1" not in prompts[0] and "message-2" in prompts[0]
 
