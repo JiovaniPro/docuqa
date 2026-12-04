@@ -5,7 +5,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from app import config, llm, retrieval
-from app.agent import graph, tools
+from app.agent import graph, memory, tools
 from test_workspaces import client, database, sql  # noqa: F401 (fixtures)
 
 HIT = retrieval.Hit(7, "CGV.pdf", 2, "Livraison dans un rayon de 8 km.", 0.9, 1, 1, 0.03)
@@ -57,6 +57,7 @@ def agent(client, monkeypatch):
         return retrieval.Retrieval(0.9, [HIT, HIT2])
 
     monkeypatch.setattr(retrieval, "search_documents", fake_search)
+    memory.setup()
     collection = sql("SELECT id FROM collections WHERE slug = 'demo'")[0][0]
     conversation = graph.new_conversation(collection)
 
@@ -126,7 +127,7 @@ def test_the_prompt_forbids_guessing(agent):
 def test_a_full_turn_searches_records_qualifies_and_stops_on_a_proposal(agent):
     result, model = agent(
         ai(search(), call("enregistrer_infos_prospect", lieu="Angers", quantite=200)),
-        ai(call("qualifier_prospect", score="chaud", justification="200 pièces")),
+        ai(call("qualifier_prospect", produit_precis="oui")),
         ai(propose()),
     )
     assert result["resultat"] == {
@@ -137,14 +138,14 @@ def test_a_full_turn_searches_records_qualifies_and_stops_on_a_proposal(agent):
     }
     saved = prospect(agent.conversation)
     assert (saved["lieu"], saved["quantite"], saved["score"], saved["nom"]) == ("Angers", 200, "chaud", None)
-    assert run_row(result["run_id"]) == ("termine", 3, "reponse_proposee", "modele-gemini", False, True)
+    assert run_row(result["run_id"]) == ("a_valider", 3, "reponse_proposee", "modele-gemini", False, True)
     assert [(o, name) for o, name, error in journal(result["run_id"])] == [
         (1, "chercher_dans_documents"), (2, "enregistrer_infos_prospect"),
-        (3, "qualifier_prospect"), (4, "proposer_reponse"),
+        (3, "qualifier_prospect"), (4, "proposer_reponse"), (5, "politique"),
     ]
-    # Phase 2 : rien n'est envoyé ni mis en validation.
+    # Sans profil, le mode est « validation toujours » : rien ne part.
     assert sql("SELECT auteur FROM messages") == [("prospect",)]
-    assert sql("SELECT count(*) FROM outbox") == sql("SELECT count(*) FROM approvals") == [(0,)]
+    assert sql("SELECT count(*) FROM outbox") == [(0,)] and sql("SELECT count(*) FROM approvals") == [(1,)]
 
 
 def test_the_collection_comes_from_the_state_never_from_the_model(agent):
@@ -226,15 +227,15 @@ def test_the_agent_can_ask_for_a_human(agent):
     result, _ = agent(ai(call("demander_humain", raison="plainte"), search()))
     assert result["resultat"] == {"type": "humain", "raison": "plainte"}
     assert agent.searched == []  # le tour est fini : les appels suivants sont ignorés
-    assert run_row(result["run_id"])[:3] == ("humain", 1, "plainte")
+    assert run_row(result["run_id"])[:3] == ("a_valider", 1, "plainte")
 
 
 def test_the_step_limit_stops_cleanly(agent):
     result, model = agent(lambda n: ai(search(f"question {n}")))
     assert len(model.seen) == config.AGENT_MAX_LLM_CALLS == 8
     assert result["resultat"] == {"type": "humain", "raison": "plafond atteint"}
-    assert run_row(result["run_id"])[:3] == ("humain", 8, "plafond atteint")
-    assert journal(result["run_id"])[-1][1] == "demander_humain"
+    assert run_row(result["run_id"])[:3] == ("a_valider", 8, "plafond atteint")
+    assert [name for _, name, _ in journal(result["run_id"])][-2:] == ["demander_humain", "politique"]
 
 
 def test_repeating_the_same_call_is_detected(agent):
@@ -255,12 +256,12 @@ def test_tool_errors_go_back_to_the_agent(agent, monkeypatch):
 
     monkeypatch.setattr(retrieval, "search_documents", broken)
     result, model = agent(
-        ai(search(), call("envoyer_email", a="x"), call("qualifier_prospect", score="brûlant", justification="")),
+        ai(search(), call("envoyer_email", a="x"), call("qualifier_prospect", zone_couverte="peut-être")),
         ai(call("demander_humain", raison="recherche impossible")),
     )
     contents = [(m.status, m.content) for m in model.tool_results()]
     assert [status for status, _ in contents] == ["error"] * 3
-    assert "envoyer_email" in contents[1][1] and "score" in contents[2][1]
+    assert "envoyer_email" in contents[1][1] and "zone_couverte" in contents[2][1]
     assert all(error for _, _, error in journal(result["run_id"])[:3])
     assert result["resultat"]["type"] == "humain"
 
@@ -384,7 +385,7 @@ def test_a_reply_the_provider_cannot_read_costs_a_step_not_the_turn(agent):
     result, model = agent(llm.MalformedReply(), ai(propose("Bonjour.", ())))
     assert "proposer_reponse" in model.seen[1][-1].content
     assert result["resultat"]["texte"] == "Bonjour."
-    assert run_row(result["run_id"])[:2] == ("termine", 2)
+    assert run_row(result["run_id"])[:2] == ("a_valider", 2)
 
 
 def test_a_parsing_failure_is_recognised_and_its_content_never_logged(agent, monkeypatch):
@@ -409,3 +410,45 @@ def test_a_parsing_failure_is_recognised_and_its_content_never_logged(agent, mon
         llm.chat_with_tools("q", tools.SCHEMAS)
     logged = str(sql("SELECT error FROM llm_calls"))
     assert "output_parse_failed" in logged and "Camille" not in logged
+
+
+# ------------------------------------------------------------ score et champs manquants : le code décide
+
+
+def test_the_model_cannot_choose_the_score():
+    fields = convert_to_openai_tool(tools.qualifier_prospect)["function"]["parameters"]["properties"]
+    assert set(fields) == {"zone_couverte", "occasion", "commande_entreprise", "produit_precis", "nombre_personnes"}
+
+
+def test_out_of_area_is_cold_whatever_the_volume_and_the_order_of_calls(agent):
+    facts = call("qualifier_prospect", zone_couverte="non", occasion="oui", score="chaud")
+    record = call("enregistrer_infos_prospect", quantite=200, date_souhaitee="le 15 mars")
+    scores = []
+    for calls in ((facts, record), (record, facts)):
+        conversation = graph.new_conversation(agent.collection)
+        agent(ai(*calls), ai(propose("Ok", ())), conversation=conversation)
+        saved = prospect(conversation)
+        scores.append((saved["score"], saved["justification"]))
+    assert scores == [("froid", "Hors zone de livraison.")] * 2
+
+
+def test_missing_fields_are_computed_by_the_code_and_kept_in_the_state(agent):
+    _, model = agent(
+        ai(call("enregistrer_infos_prospect", nom="Léa", lieu="Angers", quantite=3)), ai(propose("Ok", ()))
+    )
+    asked = "Informations manquantes à demander : "
+    assert asked + "nom, adresse e-mail, besoin, quantité, date souhaitée, lieu" in model.seen[0][-1].content
+    assert asked + "adresse e-mail, besoin, date souhaitée." in model.tool_results()[0].content
+    _, model = agent(ai(propose("Merci.", ())), message="Merci")
+    assert asked + "adresse e-mail, besoin, date souhaitée" in model.seen[0][-1].content
+
+
+def test_the_zone_is_confirmed_with_the_proposal_once_everything_has_been_read(agent):
+    early = call("qualifier_prospect", zone_couverte="inconnu", occasion="oui")
+    record = call("enregistrer_infos_prospect", quantite=200, lieu="Lyon")
+    last = propose("Nous ne livrons pas à Lyon [1].")
+    last["args"]["zone_couverte"] = "non"
+    agent(ai(record, early), ai(search()), ai(last))
+    assert (prospect(agent.conversation)["score"], prospect(agent.conversation)["justification"]) == (
+        "froid", "Hors zone de livraison.",
+    )

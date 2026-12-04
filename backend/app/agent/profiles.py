@@ -18,7 +18,8 @@ class Profile(BaseModel):
     nom: str = Field(min_length=1, max_length=80)
     signature: str = Field(max_length=200)
     ton: Literal["vous", "tu"]
-    grille: str = Field(max_length=2000)
+    grille: str = Field(max_length=2000)  # indications pour relever les faits ; le score vient du code
+    seuil_quantite_chaud: int = Field(ge=1, le=1_000_000)  # unités ou personnes
     sujets_sensibles: list[Subject] = Field(max_length=20)
     delai_relance_jours: int = Field(ge=1, le=30)
     max_relances: int = Field(ge=0, le=5)
@@ -32,7 +33,7 @@ _COLUMNS = ", ".join(FIELDS)  # noms issus du code, jamais d'une saisie
 def default(name: str) -> Profile:
     """Profil le plus prudent : chaque réponse passe par la validation du gérant."""
     return Profile(
-        nom=name, signature="", ton="vous", grille="", sujets_sensibles=[],
+        nom=name, signature="", ton="vous", grille="", seuil_quantite_chaud=50, sujets_sensibles=[],
         delai_relance_jours=3, max_relances=1, mode_envoi="validation_toujours",
     )
 

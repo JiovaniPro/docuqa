@@ -113,6 +113,10 @@ Mise en production sur un VPS : [DEPLOY.md](DEPLOY.md).
 - Pas de comptes utilisateurs : qui détient le lien privé détient l'espace.
 - Quotas gratuits : une démonstration, pas un service à fort trafic.
 - La pile de production a été testée en local, pas encore sur un serveur.
+- Agent commercial : le secours Groq est limité à 8 000 tokens par minute, moins que ce que demande un
+  tour complet. Pendant une panne de Gemini, des conversations finissent « transmises au gérant ».
+- Agent commercial : le délai de 90 s d'un tour est vérifié entre deux appels ; un appel en cours peut
+  le dépasser.
 
 La liste complète : [LIMITES.md](LIMITES.md). Pistes : reranker, OCR, comptes et organisations.
 

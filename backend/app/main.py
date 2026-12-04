@@ -14,7 +14,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from app import chat, config, db, ingest, workspaces
-from app.agent import profiles
+from app.agent import memory, profiles
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -32,9 +32,13 @@ async def cleanup_forever():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.migrate()
+    memory.setup()  # tables du checkpointer LangGraph
     with db.connect() as conn:
         if count := db.fail_interrupted(conn):
             logging.warning("%d document(s) interrompu(s) passé(s) en erreur", count)
+    with db.connect() as conn:
+        if count := db.fail_interrupted_runs(conn):
+            logging.warning("%d tour(s) d'agent interrompu(s)", count)
     task = asyncio.create_task(cleanup_forever())
     yield
     task.cancel()

@@ -9,6 +9,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app import config, db
+from app.agent import memory
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +99,7 @@ def delete(collection_id: int) -> None:
     # seul leur texte découpé est conservé, dans ces tables.
     with db.connect() as conn:
         conn.execute("DELETE FROM collections WHERE id = %s AND NOT is_demo", (collection_id,))
+    memory.purge_orphans()  # les états de l'agent contiennent les messages des prospects
 
 
 def cleanup() -> int:
@@ -108,6 +110,7 @@ def cleanup() -> int:
         ).rowcount
         conn.execute("DELETE FROM workspace_creations WHERE created_at <= now() - interval '1 day'")
         conn.execute("DELETE FROM daily_usage WHERE day < current_date - 30")
+    memory.purge_orphans()
     if count:
         log.info("%d espace(s) expiré(s) supprimé(s)", count)
     return count

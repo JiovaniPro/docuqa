@@ -8,9 +8,11 @@ import re
 from typing import Literal
 
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, field_validator
 
 from app import config, db, retrieval
+from app.agent import profiles, qualification
 
 UNKNOWN = {"", "null", "none", "n/a", "inconnu", "inconnue", "non précisé", "non précisée"}
 # Les modèles écrivent aussi 【1】 ou [1, 2] : tout est ramené à [1][2] avant contrôle.
@@ -66,12 +68,26 @@ class enregistrer_infos_prospect(BaseModel):
         return None if isinstance(value, str) and value.strip().lower() in UNKNOWN else value
 
 
-class qualifier_prospect(BaseModel):
-    """Note le prospect selon la grille de qualification de l'entreprise."""
+Fact = Literal["oui", "non", "inconnu"]
 
-    score: Literal["chaud", "tiede", "froid"] = Field(description="Niveau d'intérêt commercial.")
-    justification: str = Field(
-        min_length=1, max_length=500, description="Une phrase citant les critères de la grille appliqués."
+
+def _fact(description: str):
+    return Field(default="inconnu", description=f"{description} « inconnu » en cas de doute.")
+
+
+ZONE = "« non » seulement si un extrait montre que le lieu demandé n'est pas livré ; « oui » s'il l'est."
+
+
+class qualifier_prospect(BaseModel):
+    """Relève des faits sur la demande. Vous ne choisissez pas le score : le système le calcule."""
+
+    zone_couverte: Fact = _fact(ZONE)
+    occasion: Fact = _fact("« oui » si la demande concerne un événement, une fête ou des cadeaux.")
+    commande_entreprise: Fact = _fact("« oui » si le prospect écrit pour une entreprise ou une association.")
+    produit_precis: Fact = _fact("« oui » si un produit ou un service précis est nommé.")
+    nombre_personnes: int | None = Field(
+        default=None, ge=1, le=1_000_000,
+        description="Nombre de personnes ou de convives écrit par le prospect ; null sinon.",
     )
 
 
@@ -87,6 +103,8 @@ class proposer_reponse(BaseModel):
         default_factory=list, max_length=10,
         description="Sujets délicats présents dans la demande : remise, devis, délai, plainte... Sinon vide.",
     )
+    # Redemandée ici : au moment de conclure, le modèle a lu tous les extraits.
+    zone_couverte: Fact = _fact(f"Conclusion sur le lieu demandé après lecture des extraits. {ZONE}")
 
 
 class demander_humain(BaseModel):
@@ -145,20 +163,34 @@ def _record(args: enregistrer_infos_prospect, turn: dict) -> str:
                 " WHERE c.prospect_id = p.id AND c.id = %(conversation_id)s",
                 {**values, "conversation_id": turn["conversation_id"]},
             )
-    saved = f"Champs enregistrés : {', '.join(values) or 'aucun'}."
+    saved = f"Champs enregistrés : {', '.join(values) or 'aucun'}. {_requalify(turn, {})}"
     if refused:
         raise ToolError(f"{refused} {saved}")
     return saved
 
 
-def _qualify(args: qualifier_prospect, turn: dict) -> str:
+def _requalify(turn: dict, new_criteria: dict) -> str:
+    """Score et champs manquants, calculés par le code à partir de la fiche et des critères relevés."""
+    threshold = profiles.get(turn["collection_id"]).seuil_quantite_chaud
     with db.connect() as conn:
+        card = conn.cursor(row_factory=dict_row).execute(
+            "SELECT p.* FROM prospects p JOIN conversations c ON c.prospect_id = p.id"
+            " WHERE c.id = %s FOR UPDATE OF p",
+            (turn["conversation_id"],),
+        ).fetchone()
+        criteria = qualification.merge(card["criteres"], new_criteria)
+        score, why = qualification.score(card, criteria, threshold)
         conn.execute(
-            "UPDATE prospects p SET score = %s, justification_score = %s, updated_at = now()"
-            " FROM conversations c WHERE c.prospect_id = p.id AND c.id = %s",
-            (args.score, args.justification, turn["conversation_id"]),
+            "UPDATE prospects SET criteres = %s, score = %s, justification_score = %s, updated_at = now()"
+            " WHERE id = %s",
+            (Jsonb(criteria), score, why, card["id"]),
         )
-    return f"Score enregistré : {args.score}."
+    turn["champs_manquants"] = qualification.missing(card)
+    return f"Score calculé : {score}. Informations manquantes à demander : {qualification.describe(turn['champs_manquants'])}."
+
+
+def _qualify(args: qualifier_prospect, turn: dict) -> str:
+    return _requalify(turn, args.model_dump())
 
 
 def _propose(args: proposer_reponse, turn: dict) -> str:
@@ -168,6 +200,7 @@ def _propose(args: proposer_reponse, turn: dict) -> str:
     if unknown := sorted(cited - passages.keys()):
         numbers = " ".join(f"[{n}]" for n in unknown)
         raise ToolError(f"Citation inconnue {numbers} : ne citez que les extraits reçus pendant ce tour.")
+    _requalify(turn, {"zone_couverte": args.zone_couverte})
     turn["resultat"] = {
         "type": "reponse",
         "texte": text,

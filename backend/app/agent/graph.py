@@ -1,4 +1,6 @@
-"""La boucle de l'agent (LangGraph) : agent → outils → agent… jusqu'à une proposition ou un humain.
+"""Le graphe de l'agent (LangGraph).
+
+agent → outils → agent… puis politique → envoyer, ou validation (pause) → envoyer ou retour à l'agent.
 
 Graphe : des nœuds (fonctions) reliés par des flèches. Chaque nœud lit l'état partagé et renvoie
 seulement ce qu'il y change ; une flèche conditionnelle choisit le nœud suivant.
@@ -8,25 +10,31 @@ import json
 import logging
 import secrets
 import time
+from contextlib import contextmanager
 from typing import Annotated, TypedDict
 
-from langchain_core.messages import AnyMessage, HumanMessage, ToolMessage
+import psycopg
+from langchain_core.messages import AnyMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
-from langgraph.graph.message import add_messages
+from langgraph.graph.message import REMOVE_ALL_MESSAGES, add_messages
+from langgraph.types import Command, interrupt
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
 from app import config, db, llm, workspaces
-from app.agent import journal, profiles, prompts, tools
+from app.agent import journal, memory, policy, profiles, prompts, qualification, tools
 
 log = logging.getLogger(__name__)
 
 KNOWN_FIELDS = (
     "nom", "email", "entreprise", "besoin", "quantite", "date_souhaitee", "lieu", "budget", "score",
 )
+DECISIONS = ("approuve", "modifie", "rejete")
+_LOCK = 20_260_002  # verrou Postgres : un seul tour à la fois par conversation
 
 
-# Uniquement des valeurs simples : l'état devra être sauvegardé par le checkpointer (phase 3).
+# Uniquement des valeurs simples : l'état est sauvegardé par le checkpointer.
 class State(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]  # réducteur : les messages s'ajoutent
     collection_id: int
@@ -37,7 +45,33 @@ class State(TypedDict):
     modeles: list
     passages: list[dict]  # extraits vus pendant ce tour, seuls citables
     appels_outils: list[str]
-    resultat: dict | None
+    champs_manquants: list[str]  # calculés par le code, à demander au prospect
+    resultat: dict | None  # ce que l'agent propose
+    raisons: list[str]  # pourquoi la politique demande une validation
+    approbation_id: int | None
+    apres_rejet: bool
+    envoi: dict | None  # ce qui part réellement
+
+
+class DecisionRefused(Exception):
+    """Décision du gérant impossible ; le message est affichable."""
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status
+
+
+def _fresh_turn() -> dict:
+    """Compteurs des garde-fous, remis à zéro à chaque tour (message ou reprise)."""
+    return {
+        "echeance": time.monotonic() + config.AGENT_TURN_TIMEOUT_S,
+        "appels_llm": 0,
+        "modeles": [],
+        "appels_outils": [],
+    }
+
+
+# ---------------------------------------------------------------- boucle agent / outils
 
 
 def _stop(state: State, reason: str) -> dict:
@@ -117,32 +151,184 @@ def tools_node(state: State) -> dict:
         "messages": answers,
         "passages": turn["passages"],
         "appels_outils": seen,
+        "champs_manquants": turn["champs_manquants"],
         "resultat": turn["resultat"],
     }
 
 
+# ---------------------------------------------------------------- politique, validation, envoi
+
+
+def _prospect_messages(conversation_id: int) -> tuple[list[str], list[str]]:
+    """(ceux auxquels on répond, tous)."""
+    history = tools.history(conversation_id)
+    current = []
+    for message in reversed(history):
+        if message["auteur"] != "prospect":
+            break
+        current.insert(0, message["texte"])
+    return current, [m["texte"] for m in history if m["auteur"] == "prospect"]
+
+
+def policy_node(state: State) -> dict:
+    result = state["resultat"]
+    try:
+        profile = profiles.get(state["collection_id"])
+        current, every = _prospect_messages(state["conversation_id"])
+        verdict = policy.evaluate(
+            result, current, every, profile.mode_envoi, profile.sujets_sensibles, state["apres_rejet"]
+        )
+    except Exception:  # une règle en panne ne doit jamais laisser partir une réponse
+        log.exception("Politique d'envoi en échec")
+        verdict = policy.Verdict(["Contrôle impossible : validation par sécurité"], False)
+    reasons = "; ".join(verdict.reasons)
+    journal.log_tool(
+        state["run_id"], "politique", {"injection": verdict.injection, "envoi_automatique": verdict.auto},
+        reasons or "envoi automatique autorisé", 0, False,
+    )
+    if verdict.auto:
+        return {"raisons": [], "envoi": {"auteur": "agent", "texte": result["texte"], "citations": result["citations"]}}
+    # La demande de validation est créée ici et non dans le nœud suivant, qui sera rejoué à la reprise.
+    with db.connect() as conn:
+        approval_id = conn.execute(
+            "INSERT INTO approvals (conversation_id, run_id, raison, reponse_proposee, citations)"
+            " VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (state["conversation_id"], state["run_id"], reasons, result.get("texte", ""),
+             Jsonb(result.get("citations", []))),
+        ).fetchone()[0]
+        conn.execute("UPDATE conversations SET statut = 'a_valider' WHERE id = %s", (state["conversation_id"],))
+    return {"raisons": verdict.reasons, "approbation_id": approval_id, "envoi": None}
+
+
+def validation_node(state: State) -> dict:
+    # interrupt() met le graphe en pause. À la reprise, ce nœud repart du début et interrupt() renvoie
+    # la décision : rien ne doit donc être écrit avant cette ligne.
+    answer = interrupt({"approbation_id": state["approbation_id"]})
+    decision, instruction = answer["decision"], answer.get("consigne")
+    result = state["resultat"]
+    text = answer["texte"] if decision == "modifie" else result.get("texte", "")
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE approvals SET decision = %s, texte_final = %s, consigne = %s, decided_at = now()"
+            " WHERE id = %s AND decision IS NULL",
+            (decision, None if decision == "rejete" else text, instruction, state["approbation_id"]),
+        )
+        if decision == "rejete":
+            conn.execute("UPDATE conversations SET statut = 'ouverte' WHERE id = %s", (state["conversation_id"],))
+    journal.log_tool(answer["run_id"], "decision_gerant", {"decision": decision}, instruction or text, 0, False)
+    turn = {**_fresh_turn(), "run_id": answer["run_id"]}
+    if decision == "rejete":
+        return {**turn, "resultat": None, "apres_rejet": True, "messages": [HumanMessage(prompts.rejection(instruction))]}
+    kept = [c for c in result.get("citations", []) if f"[{c['n']}]" in text]
+    author = "gerant" if decision == "modifie" else "agent"
+    return {**turn, "envoi": {"auteur": author, "texte": text, "citations": kept}}
+
+
+def send_node(state: State) -> dict:
+    """Envoi simulé : message visible dans la conversation et trace dans outbox. Aucun e-mail réel."""
+    send = state["envoi"]
+    with db.connect() as conn:
+        new = conn.execute(
+            "INSERT INTO messages (conversation_id, auteur, texte, citations, run_id)"
+            " VALUES (%s, %s, %s, %s, %s) ON CONFLICT (run_id) DO NOTHING RETURNING id",
+            (state["conversation_id"], send["auteur"], send["texte"], Jsonb(send["citations"]), state["run_id"]),
+        ).fetchone()
+        if new:
+            conn.execute(
+                "INSERT INTO outbox (conversation_id, destinataire, sujet, corps)"
+                " SELECT c.id, coalesce(p.email, '(e-mail non communiqué)'),"
+                " 'Réponse de ' || coalesce(a.nom, col.name), %s"
+                " FROM conversations c JOIN prospects p ON p.id = c.prospect_id"
+                " JOIN collections col ON col.id = c.collection_id"
+                " LEFT JOIN agent_profiles a ON a.collection_id = c.collection_id WHERE c.id = %s",
+                (send["texte"], state["conversation_id"]),
+            )
+            conn.execute("UPDATE conversations SET statut = 'repondue' WHERE id = %s", (state["conversation_id"],))
+    return {}
+
+
+# ---------------------------------------------------------------- assemblage
+
+
 def after_agent(state: State) -> str:
     if state["resultat"]:
-        return END
+        return "politique"
     last = state["messages"][-1]
     return "agent" if isinstance(last, HumanMessage) else "outils"  # rappel : le modèle recommence
 
 
 def after_tools(state: State) -> str:
-    return END if state["resultat"] else "agent"
+    return "politique" if state["resultat"] else "agent"
 
 
-def build():
+def after_policy(state: State) -> str:
+    return "envoyer" if state["envoi"] else "validation"
+
+
+def after_validation(state: State) -> str:
+    return "envoyer" if state["resultat"] else "agent"
+
+
+def build() -> StateGraph:
     builder = StateGraph(State)
     builder.add_node("agent", agent_node)
     builder.add_node("outils", tools_node)
+    builder.add_node("politique", policy_node)
+    builder.add_node("validation", validation_node)
+    builder.add_node("envoyer", send_node)
     builder.add_edge(START, "agent")
-    builder.add_conditional_edges("agent", after_agent, ["agent", "outils", END])
-    builder.add_conditional_edges("outils", after_tools, ["agent", END])
-    return builder.compile()
+    builder.add_conditional_edges("agent", after_agent, ["agent", "outils", "politique"])
+    builder.add_conditional_edges("outils", after_tools, ["agent", "politique"])
+    builder.add_conditional_edges("politique", after_policy, ["envoyer", "validation"])
+    builder.add_conditional_edges("validation", after_validation, ["envoyer", "agent"])
+    builder.add_edge("envoyer", END)
+    return builder
 
 
-GRAPH = build()
+BUILDER = build()
+
+
+def _config(thread_id: str) -> dict:
+    # recursion_limit : filet de sécurité de LangGraph ; le vrai plafond est compté dans l'état.
+    return {"configurable": {"thread_id": thread_id}, "recursion_limit": 3 * config.AGENT_MAX_LLM_CALLS + 10}
+
+
+@contextmanager
+def _locked(conversation_id: int):
+    """Deux messages ou deux décisions sur la même conversation passent l'un après l'autre."""
+    with psycopg.connect(db.DATABASE_URL, autocommit=True) as conn:
+        conn.execute("SELECT pg_advisory_lock(%s, %s)", (_LOCK, conversation_id))
+        yield  # le verrou est rendu à la fermeture de la connexion
+
+
+def _drive(graph_input, thread_id: str, run_id: int, on_update) -> dict:
+    """Fait avancer le graphe jusqu'à la fin ou jusqu'à la pause, et clôt la ligne agent_runs."""
+    last = {"appels_llm": 0, "modeles": []}
+    try:
+        with llm.tracking_run(run_id), memory.saver() as checkpointer:
+            compiled = BUILDER.compile(checkpointer=checkpointer)
+            for mode, chunk in compiled.stream(graph_input, _config(thread_id), stream_mode=["updates", "values"]):
+                if mode == "values":
+                    last = chunk
+                elif on_update:
+                    for node, changes in chunk.items():
+                        if changes and not node.startswith("__"):
+                            on_update(node, changes)
+            snapshot = compiled.get_state(_config(thread_id))
+    except Exception as exc:
+        reason = llm.redact(f"{type(exc).__name__}: {exc}")
+        journal.finish_run(run_id, "erreur", last.get("appels_llm", 0), reason, last.get("modeles", []))
+        raise
+    state, waiting = snapshot.values, bool(snapshot.interrupts)
+    result = state["resultat"]
+    reason = "reponse_proposee" if result["type"] == "reponse" else result["raison"]
+    journal.finish_run(run_id, "a_valider" if waiting else "envoye", state["appels_llm"], reason, state["modeles"])
+    return {
+        "run_id": run_id,
+        "resultat": result,
+        "envoye": not waiting,
+        "approbation": {"id": state["approbation_id"], "raisons": state["raisons"]} if waiting else None,
+    }
 
 
 def new_conversation(collection_id: int) -> int:
@@ -159,11 +345,11 @@ def new_conversation(collection_id: int) -> int:
         ).fetchone()[0]
 
 
-def _receive(conversation_id: int, message: str) -> tuple[int, dict]:
-    """Enregistre le message du prospect ; renvoie la collection et la fiche connue."""
+def _receive(conversation_id: int, message: str) -> tuple[dict, dict]:
+    """Enregistre le message du prospect ; renvoie la conversation et la fiche connue."""
     with db.connect() as conn:
         row = conn.cursor(row_factory=dict_row).execute(
-            f"SELECT c.collection_id, {', '.join('p.' + f for f in KNOWN_FIELDS)}"
+            f"SELECT c.collection_id, c.thread_id, {', '.join('p.' + f for f in KNOWN_FIELDS)}"
             " FROM conversations c JOIN prospects p ON p.id = c.prospect_id WHERE c.id = %s",
             (conversation_id,),
         ).fetchone()
@@ -173,51 +359,83 @@ def _receive(conversation_id: int, message: str) -> tuple[int, dict]:
             "INSERT INTO messages (conversation_id, auteur, texte) VALUES (%s, 'prospect', %s)",
             (conversation_id, message),
         )
+        # Une proposition en attente ne répond plus à la dernière question : elle est remplacée.
         conn.execute(
-            "UPDATE conversations SET derniere_activite_prospect = now() WHERE id = %s", (conversation_id,)
+            "UPDATE approvals SET decision = 'perime', decided_at = now()"
+            " WHERE conversation_id = %s AND decision IS NULL",
+            (conversation_id,),
         )
-    collection_id = row.pop("collection_id")
-    return collection_id, {name: value for name, value in row.items() if value is not None}
+        conn.execute(
+            "UPDATE conversations SET derniere_activite_prospect = now(), statut = 'ouverte' WHERE id = %s",
+            (conversation_id,),
+        )
+    conversation = {"collection_id": row.pop("collection_id"), "thread_id": row.pop("thread_id")}
+    return conversation, {name: value for name, value in row.items() if value is not None}
 
 
 def run_turn(conversation_id: int, message: str, on_update=None) -> dict:
-    """Un tour : du message du prospect à une proposition (ou à une demande d'humain). N'envoie rien.
+    """Un tour : du message du prospect à l'envoi, ou à la mise en attente d'une validation.
 
     on_update(nœud, changements) est appelé après chaque nœud, pour afficher la trace en direct.
     """
-    collection_id, known = _receive(conversation_id, message)
-    run_id = journal.start_run(conversation_id, "message")
-    state: State = {
-        "messages": prompts.messages(profiles.get(collection_id), tools.history(conversation_id), known),
-        "collection_id": collection_id,
-        "conversation_id": conversation_id,
-        "run_id": run_id,
-        "echeance": time.monotonic() + config.AGENT_TURN_TIMEOUT_S,
-        "appels_llm": 0,
-        "modeles": [],
-        "passages": [],
-        "appels_outils": [],
-        "resultat": None,
-    }
-    final = state
-    try:
-        with llm.tracking_run(run_id):  # les appels de modèle du tour portent son identifiant
-            for mode, chunk in GRAPH.stream(
-                state,
-                # Filet de sécurité de LangGraph ; le vrai plafond est compté dans l'état.
-                {"recursion_limit": 3 * config.AGENT_MAX_LLM_CALLS + 5},
-                stream_mode=["updates", "values"],
-            ):
-                if mode == "values":
-                    final = chunk
-                elif on_update:
-                    for node, changes in chunk.items():
-                        on_update(node, changes)
-    except Exception as exc:
-        reason = llm.redact(f"{type(exc).__name__}: {exc}")
-        journal.finish_run(run_id, "erreur", final["appels_llm"], reason, final["modeles"])
-        raise
-    result = final["resultat"]
-    status, reason = ("termine", "reponse_proposee") if result["type"] == "reponse" else ("humain", result["raison"])
-    journal.finish_run(run_id, status, final["appels_llm"], reason, final["modeles"])
-    return {"run_id": run_id, "resultat": result}
+    with _locked(conversation_id):
+        conversation, known = _receive(conversation_id, message)
+        run_id = journal.start_run(conversation_id, "message")
+        missing = qualification.missing(known)
+        prompt = prompts.messages(
+            profiles.get(conversation["collection_id"]), tools.history(conversation_id), known, missing
+        )
+        state: State = {
+            # Le fil garde l'état d'un tour à l'autre : on repart des messages reconstruits depuis la base.
+            "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *prompt],
+            "collection_id": conversation["collection_id"],
+            "conversation_id": conversation_id,
+            "run_id": run_id,
+            **_fresh_turn(),
+            "passages": [],
+            "champs_manquants": missing,
+            "resultat": None,
+            "raisons": [],
+            "approbation_id": None,
+            "apres_rejet": False,
+            "envoi": None,
+        }
+        return _drive(state, conversation["thread_id"], run_id, on_update)
+
+
+def decide(approval_id: int, decision: str, texte: str | None = None, consigne: str | None = None,
+           on_update=None) -> dict:
+    """Décision du gérant : approuve, modifie (avec texte) ou rejete (avec consigne). Reprend le graphe."""
+    texte, consigne = (texte or "").strip(), (consigne or "").strip()
+    if decision not in DECISIONS:
+        raise DecisionRefused("Décision inconnue.", 422)
+    if decision == "modifie" and not texte:
+        raise DecisionRefused("Saisissez le texte modifié.", 422)
+    if decision == "rejete" and not consigne:
+        raise DecisionRefused("Indiquez une consigne pour la nouvelle proposition.", 422)
+    query = (
+        "SELECT a.conversation_id, a.decision, a.reponse_proposee, c.thread_id FROM approvals a"
+        " JOIN conversations c ON c.id = a.conversation_id WHERE a.id = %s"
+    )
+
+    def load() -> dict:
+        with db.connect() as conn:
+            row = conn.cursor(row_factory=dict_row).execute(query, (approval_id,)).fetchone()
+        if row is None:
+            raise DecisionRefused("Demande de validation inconnue.", 404)
+        return row
+
+    with _locked(load()["conversation_id"]):
+        row = load()  # relu sous verrou : une autre décision a pu passer
+        if row["decision"]:
+            raise DecisionRefused("Cette demande a déjà été traitée ou remplacée.", 409)
+        if decision == "approuve" and not row["reponse_proposee"]:
+            raise DecisionRefused("Il n'y a aucune réponse à approuver : rédigez-la ou rejetez.", 422)
+        with memory.saver() as checkpointer:
+            snapshot = BUILDER.compile(checkpointer=checkpointer).get_state(_config(row["thread_id"]))
+        if [i.value.get("approbation_id") for i in snapshot.interrupts] != [approval_id]:
+            raise DecisionRefused("Le tour correspondant ne peut plus être repris.", 409)
+        run_id = journal.start_run(row["conversation_id"], "reprise")
+        # Command(resume=...) : la valeur devient le résultat de interrupt() dans le nœud en pause.
+        answer = {"decision": decision, "texte": texte, "consigne": consigne or None, "run_id": run_id}
+        return _drive(Command(resume=answer), row["thread_id"], run_id, on_update)

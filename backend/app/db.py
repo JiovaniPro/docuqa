@@ -39,3 +39,12 @@ def fail_interrupted(conn: psycopg.Connection) -> int:
     return conn.execute(
         "UPDATE documents SET status = 'error', error = %s WHERE status = 'processing'", (INTERRUPTED,)
     ).rowcount
+
+
+def fail_interrupted_runs(conn: psycopg.Connection) -> int:
+    """Même principe pour les tours d'agent. Une validation en attente n'est pas concernée : son tour
+    est terminé, et le graphe reprendra depuis le checkpointer."""
+    return conn.execute(
+        "UPDATE agent_runs SET statut = 'erreur', raison_arret = 'interrompu par un redémarrage', fin = now()"
+        " WHERE statut = 'en_cours'"
+    ).rowcount

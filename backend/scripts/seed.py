@@ -15,30 +15,28 @@ COLLECTIONS = {
     "ecommerce-demo": "Atelier Cordelune (boutique en ligne fictive)",
 }
 # Profils d'agent fictifs. Mode "auto_si_sur" pour montrer les deux chemins (envoi et validation) ;
-# les cas sensibles restent soumis à la politique. La grille ne sert qu'à qualifier : les faits
-# donnés au prospect viennent uniquement des documents.
+# les cas sensibles restent soumis à la politique. La grille aide à relever les faits ; le score est
+# calculé par le code, et les informations données au prospect viennent uniquement des documents.
 _COMMON = {"ton": "vous", "delai_relance_jours": 3, "max_relances": 1, "mode_envoi": "auto_si_sur"}
 AGENT_PROFILES = {
     "boulangerie-demo": profiles.Profile(
         nom="Le Fournil des Trois Tilleuls",
         signature="L'équipe du Fournil des Trois Tilleuls",
-        grille="""Commande de 50 pièces ou plus, ou pour 50 personnes ou plus : chaud
-Événement professionnel ou fête avec une date précise : chaud
-Besoin précis mais sans date ni quantité : tiède
-Simple demande d'information : froid
-Livraison demandée loin d'Angers : froid""",
-        sujets_sensibles=["allergies et régimes alimentaires"],
+        grille="""Zone : si une livraison est demandée, vérifiez la zone de livraison dans les documents.
+Occasion : séminaire, réunion, mariage, anniversaire ou fête.
+Produit précis : un pain, une viennoiserie ou une pâtisserie nommés.""",
+        seuil_quantite_chaud=50,
+        sujets_sensibles=["allergie", "allergène", "gluten", "régime"],
         **_COMMON,
     ),
     "ecommerce-demo": profiles.Profile(
         nom="Atelier Cordelune",
         signature="L'équipe de l'Atelier Cordelune",
-        grille="""Commande d'entreprise ou de 25 articles ou plus : chaud
-Cadeaux avec une date précise : chaud
-Intérêt pour un produit précis sans date : tiède
-Simple demande d'information : froid
-Destination non desservie : froid""",
-        sujets_sensibles=["délai garanti avant une date"],
+        grille="""Zone : si une destination est citée, vérifiez les destinations desservies dans les documents.
+Occasion : cadeaux, fin d'année ou événement.
+Produit précis : un article nommé.""",
+        seuil_quantite_chaud=25,
+        sujets_sensibles=["urgent", "urgence"],
         **_COMMON,
     ),
 }

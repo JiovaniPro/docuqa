@@ -1,4 +1,4 @@
-"""Un tour de l'agent, trace affichée étape par étape. Rien n'est envoyé.
+"""Un tour de l'agent, trace affichée étape par étape. Aucun e-mail réel : l'envoi est simulé.
 
 Usage : docker compose exec backend python -m scripts.agent_demo \
           --collection boulangerie-demo --message "Bonjour, vous livrez à Angers ?"
@@ -11,7 +11,7 @@ import logging
 import sys
 
 from app import db, llm
-from app.agent import graph
+from app.agent import graph, memory
 
 
 def short(text: str, limit: int = 220) -> str:
@@ -34,6 +34,13 @@ def show(node: str, changes: dict) -> None:
                     print(f"  appel  : {call['name']} {short(json.dumps(call['args'], ensure_ascii=False))}")
             else:
                 print("  réponse sans outil : rappel envoyé au modèle")
+    elif node == "politique":
+        reasons = changes["raisons"]
+        print(f"\n[politique] {'validation : ' + ' ; '.join(reasons) if reasons else 'envoi automatique autorisé'}")
+    elif node == "validation":
+        print("\n[validation] décision du gérant reçue, le graphe reprend")
+    elif node == "envoyer":
+        pass
     else:
         for message in changes["messages"]:
             mark = "erreur" if message.status == "error" else "retour"
@@ -44,17 +51,28 @@ def report(conversation_id: int, turn: dict) -> None:
     result = turn["resultat"]
     print("\n" + "=" * 70)
     if result["type"] == "reponse":
-        print("RÉPONSE PROPOSÉE (non envoyée)\n")
+        print("RÉPONSE ENVOYÉE (simulation)\n" if turn["envoye"] else "RÉPONSE PROPOSÉE, EN ATTENTE\n")
         print(result["texte"])
         for source in result["citations"]:
             print(f"\n  [{source['n']}] {source['document']}, p. {source['page']} : {short(source['content'], 150)}")
         print(f"\nSujets sensibles signalés par l'agent : {', '.join(result['sujets_sensibles']) or 'aucun'}")
     else:
         print(f"TRANSMIS AU GÉRANT : {result['raison']}")
+    if turn["envoye"]:
+        with db.connect() as conn:
+            final = conn.execute(
+                "SELECT auteur, texte FROM messages WHERE run_id = %s", (turn["run_id"],)
+            ).fetchone()
+        if final and final[1] != result.get("texte"):
+            print(f"\nTexte réellement envoyé ({final[0]}) : {final[1]}")
+    else:
+        approval = turn["approbation"]
+        print(f"\nValidation n° {approval['id']} : {' ; '.join(approval['raisons'])}")
+        print(f"  docker compose exec backend python -m scripts.agent_validate {approval['id']} --approuver")
 
     with db.connect() as conn:
         card = conn.execute(
-            "SELECT to_jsonb(p) - '{id,collection_id,created_at,updated_at,statut}'::text[]"
+            "SELECT to_jsonb(p) - '{id,collection_id,created_at,updated_at,statut,criteres}'::text[]"
             " FROM prospects p JOIN conversations c ON c.prospect_id = p.id WHERE c.id = %s",
             (conversation_id,),
         ).fetchone()[0]
@@ -85,6 +103,8 @@ def main() -> int:
     parser.add_argument("--message", required=True, action="append")
     args = parser.parse_args()
     logging.basicConfig(level=logging.ERROR, format="%(levelname)s %(message)s")
+    db.migrate()
+    memory.setup()
     with db.connect() as conn:
         row = conn.execute("SELECT id FROM collections WHERE slug = %s", (args.collection,)).fetchone()
     if row is None:
