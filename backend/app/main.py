@@ -14,6 +14,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from app import chat, config, db, ingest, workspaces
+from app.agent import profiles
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -80,7 +81,7 @@ def enable_cors(application: FastAPI, origin: str) -> None:
         application.add_middleware(
             CORSMiddleware,
             allow_origins=[origin],
-            allow_methods=["GET", "POST", "DELETE"],
+            allow_methods=["GET", "POST", "PUT", "DELETE"],
             allow_headers=["Content-Type", "X-Access-Code", "X-Workspace-Token"],
         )
 
@@ -206,6 +207,17 @@ def delete_document(document_id: int, request: Request):
         raise unknown if exc.status_code == 404 else exc
     # Les chunks partent avec le document (ON DELETE CASCADE).
     query("DELETE FROM documents WHERE id = %s RETURNING id", (document_id,))
+
+
+@app.get("/api/agent-profiles/{slug}")
+def read_agent_profile(slug: str, request: Request) -> profiles.Profile:
+    return profiles.get(collection_id(slug, request))
+
+
+@app.put("/api/agent-profiles/{slug}")
+def update_agent_profile(slug: str, request: Request, body: profiles.Profile) -> profiles.Profile:
+    # write=True : le profil d'une démo, partagé par tous les visiteurs, ne se modifie que par le seed.
+    return profiles.save(collection_id(slug, request, write=True), body)
 
 
 class Message(BaseModel):
