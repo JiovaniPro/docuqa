@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import re
+import zipfile
 from io import BytesIO
 from pathlib import Path
 
@@ -16,6 +17,7 @@ log = logging.getLogger(__name__)
 
 EXTENSIONS = {".pdf", ".docx", ".md", ".txt"}
 MAX_BYTES = config.MAX_UPLOAD_MB * 1024 * 1024
+MAX_UNZIPPED = 50 * 1024 * 1024  # un DOCX est une archive : borne sa taille une fois décompressé
 
 # Chunking : on découpe le texte en morceaux assez petits pour que chaque embedding porte sur un
 # sujet précis. Le chevauchement répète la fin d'un chunk au début du suivant, pour qu'une phrase
@@ -39,6 +41,25 @@ def validate(filename: str, data: bytes) -> None:
         raise Rejected(f"Fichier trop volumineux (max {config.MAX_UPLOAD_MB} Mo).", 413)
     if not data:
         raise Rejected("Fichier vide.")
+    check_content(Path(filename).suffix.lower(), data)
+
+
+def check_content(suffix: str, data: bytes) -> None:
+    """L'extension est déclarée par l'envoyeur : on vérifie que le contenu y correspond."""
+    if suffix == ".pdf":
+        valid = b"%PDF-" in data[:1024]
+    elif suffix == ".docx":
+        try:
+            with zipfile.ZipFile(BytesIO(data)) as archive:
+                if sum(item.file_size for item in archive.infolist()) > MAX_UNZIPPED:
+                    raise Rejected("Document trop volumineux une fois décompressé.", 413)
+                valid = "word/document.xml" in archive.namelist()
+        except zipfile.BadZipFile:
+            valid = False
+    else:
+        valid = b"\x00" not in data  # un octet nul trahit un fichier binaire renommé
+    if not valid:
+        raise Rejected("Le contenu du fichier ne correspond pas à son extension.", 415)
 
 
 def register(collection_id: int, filename: str, data: bytes) -> int:

@@ -1,0 +1,30 @@
+# Reverse proxy : seul point d'entrée. Caddy obtient et renouvelle lui-même le certificat HTTPS
+# pour {$DOMAIN} (Let's Encrypt), et redirige HTTP vers HTTPS.
+{$DOMAIN} {
+	header {
+		# Le navigateur n'utilisera plus que HTTPS pour ce domaine pendant un an.
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'"
+		-Server
+		-X-Powered-By
+	}
+
+	handle /api/* {
+		# À garder légèrement au-dessus de MAX_UPLOAD_MB (enveloppe multipart comprise).
+		request_body {
+			max_size 11MiB
+		}
+		reverse_proxy backend:8000 {
+			flush_interval -1 # SSE : chaque morceau part immédiatement, sans tampon
+		}
+	}
+
+	handle {
+		encode zstd gzip # compression des pages ; volontairement pas appliquée au flux SSE
+		reverse_proxy frontend:3000
+	}
+}

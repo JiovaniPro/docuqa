@@ -15,6 +15,7 @@ services:
 
   backend:
     build: ./backend
+    user: root              # dev seulement : écrit dans le dossier monté (rapport, caches)
     env_file: .env
     ports:
       - "8000:8000"

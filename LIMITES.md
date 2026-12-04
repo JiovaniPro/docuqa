@@ -13,5 +13,20 @@
   jours » : passage classé 6e, et refus même lorsqu'il est fourni (évaluation, b07).
 - **Négation déduite à tort.** Avec davantage d'extraits, « spécialisée dans les sacs » a suffi pour
   répondre « Non » à une question sur les vélos électriques (évaluation, e16 avec top 6).
-- **Délai réseau non couvert.** Un délai dépassé côté Gemini ne déclenche ni nouvel essai ni bascule
-  (seuls 429 et 5xx le font) : l'utilisateur reçoit un événement `error`.
+- **Délai dépassé : bascule lente dans le pire cas.** Trois essais de `LLM_TIMEOUT_S` (20 s) avant
+  de passer à Groq, soit environ une minute. Après le premier morceau de réponse, aucune bascule.
+- **Un seul processus serveur.** Compteurs de débit, rythme des embeddings et reprise des documents
+  interrompus vivent en mémoire. Les compteurs repartent de zéro à chaque redémarrage.
+- **Limites par adresse IP.** Des visiteurs derrière la même adresse partagent le quota ; un
+  attaquant disposant de nombreuses adresses le contourne.
+- **Code d'accès unique.** Pas de limite sur les essais de code : il doit être long et aléatoire.
+  Toute personne qui le possède peut créer des collections et supprimer les documents de démo.
+- **Taille des documents.** Rien ne borne le nombre de chunks : un gros fichier texte peut épuiser le
+  quota quotidien d'embeddings.
+- **Ingestion interrompue.** Au redémarrage, le document passe en erreur ; il faut renvoyer le
+  fichier, la reprise n'est pas automatique.
+- **Sauvegardes locales.** Elles restent sur le même serveur tant qu'on ne les copie pas ailleurs, et
+  ne sont pas chiffrées.
+- **Pas de surveillance.** Aucune alerte en cas de panne, de disque plein ou de quota épuisé.
+- **Déploiement non encore éprouvé.** La pile de production n'a été testée qu'en local (certificat
+  interne) ; `DEPLOY.md` n'a pas été exécuté sur un serveur.

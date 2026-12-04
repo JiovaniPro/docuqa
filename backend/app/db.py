@@ -26,3 +26,16 @@ def migrate() -> None:
             conn.execute(path.read_text(encoding="utf-8"))
             conn.execute("INSERT INTO schema_migrations VALUES (%s)", (path.name,))
         # `with connect()` valide la transaction en sortie : tout passe ou rien.
+
+
+INTERRUPTED = "Traitement interrompu par un redémarrage du serveur. Renvoyez le fichier pour le relancer."
+
+
+def fail_interrupted(conn: psycopg.Connection) -> int:
+    """Au démarrage, aucune ingestion n'est en cours : un document resté "processing" ne finira jamais.
+
+    ponytail: suppose un seul processus serveur ; avec plusieurs, il faudrait une file de tâches.
+    """
+    return conn.execute(
+        "UPDATE documents SET status = 'error', error = %s WHERE status = 'processing'", (INTERRUPTED,)
+    ).rowcount

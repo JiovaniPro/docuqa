@@ -17,6 +17,7 @@ def client(monkeypatch):
     monkeypatch.setattr(main, "collection_id", lambda slug: 1)
     monkeypatch.setattr(llm, "_record", lambda *args, **kwargs: None)
     monkeypatch.setattr(config, "ACCESS_CODE", "code-de-test")
+    main.limiter.reset()
     # sans `with` : pas de migration au démarrage
     return TestClient(main.app, headers={"X-Access-Code": "code-de-test"})
 

@@ -10,3 +10,4 @@ pypdf==7.2.0
 docx2txt==0.9
 python-multipart==0.0.34
 pytest==9.2.0
+slowapi==0.1.10

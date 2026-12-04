@@ -1,0 +1,99 @@
+# Production. Lancer : docker compose -f docker-compose.prod.yml up -d --build
+# Les variables viennent du fichier .env placé à côté (modèle : .env.prod.example).
+# Limites de mémoire prévues pour un VPS de 2 Go.
+name: docuqa-prod
+
+x-common: &common
+  restart: unless-stopped # redémarre après un plantage ou un reboot, sauf arrêt volontaire
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" } # rotation : 30 Mo de logs au plus par service
+
+services:
+  db:
+    <<: *common
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: docuqa
+      POSTGRES_DB: docuqa
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?définissez POSTGRES_PASSWORD dans .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [internal] # aucun port publié : injoignable depuis l'extérieur
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docuqa -d docuqa"]
+      interval: 10s
+      retries: 10
+
+  backend:
+    <<: *common
+    build: ./backend
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://docuqa:${POSTGRES_PASSWORD}@db:5432/docuqa
+      ACCESS_CODE: ${ACCESS_CODE:?définissez ACCESS_CODE dans .env}
+      CORS_ORIGIN: https://${DOMAIN:?définissez DOMAIN dans .env}
+      # Seul Caddy est cru quand il annonce l'adresse du visiteur (X-Forwarded-For).
+      FORWARDED_ALLOW_IPS: 172.30.0.10
+    volumes:
+      - ./demo-docs:/demo-docs:ro # pour le script seed
+    networks: [internal, web]
+    mem_limit: 768m
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 40s
+      retries: 3
+
+  frontend:
+    <<: *common
+    build: ./frontend
+    networks: [web]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  caddy:
+    <<: *common
+    image: caddy:2.11.9-alpine
+    ports: ["80:80", "443:443"] # seul service exposé
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data # certificats : à conserver, sinon on épuise les quotas de Let's Encrypt
+      - caddy_config:/config
+    networks:
+      web:
+        ipv4_address: 172.30.0.10
+    mem_limit: 128m
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      retries: 3
+
+networks:
+  internal:
+    internal: true # sans accès à Internet : réservé à la base
+  web:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

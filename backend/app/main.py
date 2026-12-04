@@ -3,10 +3,14 @@ import secrets
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg.rows import dict_row
 from pydantic import BaseModel, ConfigDict, Field
+from slowapi import Limiter
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 from app import chat, config, db, ingest
 
@@ -16,10 +20,27 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.migrate()
+    with db.connect() as conn:
+        if count := db.fail_interrupted(conn):
+            logging.warning("%d document(s) interrompu(s) passé(s) en erreur", count)
     yield
 
 
 app = FastAPI(title="DocuQA", lifespan=lifespan)
+
+# Limitation de débit par IP : elle protège le quota gratuit des LLM. request.client.host est la
+# vraie IP du visiteur en production, car uvicorn ne croit X-Forwarded-For que venant de Caddy.
+# key_style="endpoint" : la limite vaut pour la route, quelle que soit la collection.
+# ponytail: compteurs en mémoire, propres à un processus ; Redis si plusieurs workers.
+limiter = Limiter(key_func=get_remote_address, key_style="endpoint")
+app.state.limiter = limiter
+
+
+@app.exception_handler(RateLimitExceeded)
+def too_many_requests(request, exc):
+    return JSONResponse(
+        {"detail": "Trop de requêtes depuis votre adresse. Réessayez plus tard."}, status_code=429
+    )
 
 
 @app.middleware("http")
@@ -31,7 +52,28 @@ async def require_access_code(request, call_next):
         # compare_digest : durée constante, pour ne pas laisser deviner le code caractère par caractère.
         if not config.ACCESS_CODE or not secrets.compare_digest(given, config.ACCESS_CODE.encode()):
             return JSONResponse({"detail": "Code d'accès invalide."}, status_code=401)
+    # Refus avant lecture d'un corps manifestement trop gros (marge pour l'enveloppe multipart).
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > ingest.MAX_BYTES + 64 * 1024:
+        return JSONResponse(
+            {"detail": f"Fichier trop volumineux (max {config.MAX_UPLOAD_MB} Mo)."}, status_code=413
+        )
     return await call_next(request)
+
+
+def enable_cors(application: FastAPI, origin: str) -> None:
+    """CORS : seul le domaine indiqué peut appeler l'API depuis une page web d'une autre origine."""
+    if origin:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=[origin],
+            allow_methods=["GET", "POST", "DELETE"],
+            allow_headers=["Content-Type", "X-Access-Code"],
+        )
+
+
+# Ajouté après le contrôle du code, donc exécuté avant : la requête préliminaire OPTIONS passe.
+enable_cors(app, config.CORS_ORIGIN)
 
 
 @app.exception_handler(ingest.Rejected)
@@ -94,7 +136,8 @@ def list_documents(slug: str):
 
 
 @app.post("/api/collections/{slug}/documents", status_code=202)
-def upload_document(slug: str, file: UploadFile, background: BackgroundTasks):
+@limiter.limit(lambda: config.UPLOAD_RATE_LIMIT)
+def upload_document(request: Request, slug: str, file: UploadFile, background: BackgroundTasks):
     cid = collection_id(slug)
     filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]  # jamais de chemin
     data = file.file.read(ingest.MAX_BYTES + 1)  # +1 octet suffit à détecter le dépassement
@@ -124,7 +167,8 @@ class ChatRequest(BaseModel):
 
 
 @app.post("/api/collections/{slug}/chat")
-def chat_with_collection(slug: str, body: ChatRequest):
+@limiter.limit(lambda: config.CHAT_RATE_LIMIT)
+def chat_with_collection(request: Request, slug: str, body: ChatRequest):
     collection_id(slug)  # 404 avant d'ouvrir le flux
     return StreamingResponse(
         chat.stream(slug, body.question, [m.model_dump() for m in body.history]),

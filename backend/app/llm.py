@@ -4,6 +4,8 @@ import logging
 import time
 from functools import lru_cache
 
+from google.genai import Client
+from google.genai.types import HttpOptions
 from langchain_core.messages import AIMessageChunk
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 from langchain_groq import ChatGroq
@@ -14,7 +16,6 @@ from app import config, db
 log = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 3  # par fournisseur
-TIMEOUT_S = 60
 EMBED_BATCH = 50
 
 
@@ -29,7 +30,7 @@ def _gemini(temperature: float) -> ChatGoogleGenerativeAI:
         model=config.LLM_MODEL,
         google_api_key=config.GOOGLE_API_KEY,
         temperature=temperature,
-        timeout=TIMEOUT_S,
+        timeout=config.LLM_TIMEOUT_S,
         max_retries=1,  # 1 = un seul essai (0 voudrait dire "défaut du SDK")
     )
 
@@ -40,7 +41,7 @@ def _groq(temperature: float) -> ChatGroq:
         model=config.FALLBACK_LLM_MODEL,
         api_key=config.GROQ_API_KEY,
         temperature=temperature,
-        timeout=TIMEOUT_S,
+        timeout=config.LLM_TIMEOUT_S,
         max_retries=0,
     )
 
@@ -50,16 +51,26 @@ def _embedder() -> GoogleGenerativeAIEmbeddings:
     # Embedding : un texte transformé en vecteur ; la proximité des vecteurs reflète celle du sens.
     # Le modèle produit 3072 dimensions par défaut, on tronque à 768 (limite HNSW : 2000).
     # La distance cosinus de pgvector ignore la norme : pas besoin de renormaliser.
-    return GoogleGenerativeAIEmbeddings(
+    embedder = GoogleGenerativeAIEmbeddings(
         model=config.EMBEDDING_MODEL,
         google_api_key=config.GOOGLE_API_KEY,
         output_dimensionality=config.EMBEDDING_DIM,
     )
+    # La classe LangChain ne transmet aucun délai (vérifié) : sans ce client, un appel muet bloque
+    # indéfiniment. L'API Google attend des millisecondes.
+    embedder.client = Client(
+        api_key=config.GOOGLE_API_KEY,
+        http_options=HttpOptions(base_url=embedder.base_url, timeout=int(config.LLM_TIMEOUT_S * 1000)),
+    )
+    return embedder
 
 
 def is_retryable(exc: BaseException | None) -> bool:
-    """429 (quota) ou 5xx. LangChain enveloppe les erreurs, d'où la remontée des causes."""
+    """429 (quota), 5xx ou délai dépassé. LangChain enveloppe les erreurs : on remonte les causes."""
     while exc is not None:
+        # Par le nom : httpx, httpx2 et groq ont chacun leurs classes (ReadTimeout, APITimeoutError...).
+        if type(exc).__name__.endswith(("Timeout", "TimeoutError", "TimeoutException")):
+            return True
         for attr in ("status_code", "code"):
             status = getattr(exc, attr, None)
             if isinstance(status, int):
@@ -98,11 +109,11 @@ def _record(operation, provider, model, started, result=None, error=None) -> Non
         log.exception("Écriture llm_calls impossible")  # le journal ne doit pas casser la réponse
 
 
-def _call(operation, provider, model, fn, attempts=MAX_ATTEMPTS, base_wait=1, log_success=True):
-    """Exécute fn avec backoff sur 429/5xx. Chaque tentative = une ligne dans llm_calls."""
+def _call(operation, provider, model, fn, attempts=None, base_wait=1, log_success=True):
+    """Exécute fn avec backoff sur 429/5xx/délai dépassé. Chaque tentative = une ligne dans llm_calls."""
     # Backoff exponentiel : on attend 1 s puis 2 s... pour laisser le quota ou le serveur se rétablir.
     retrying = Retrying(
-        stop=stop_after_attempt(attempts),
+        stop=stop_after_attempt(attempts or MAX_ATTEMPTS),
         wait=wait_exponential(multiplier=base_wait, max=60),
         retry=retry_if_exception(is_retryable),
         reraise=True,
@@ -128,7 +139,7 @@ def _unavailable() -> LLMUnavailable:
 
 
 def _with_fallback(run, fallback=True):
-    """run(provider, model, client_factory) avec Gemini, puis avec Groq si 429/5xx."""
+    """run(provider, model, client_factory) avec Gemini, puis avec Groq si 429/5xx/délai dépassé."""
     try:
         return run("gemini", config.LLM_MODEL, _gemini)
     except Exception as exc:

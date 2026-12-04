@@ -1,0 +1,6 @@
+# Fichiers exécutés sur le serveur Linux : toujours en fins de ligne LF.
+*.sh text eol=lf
+Caddyfile text eol=lf
+*.yml text eol=lf
+Dockerfile text eol=lf
+*.example text eol=lf
