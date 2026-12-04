@@ -19,7 +19,7 @@ export default function PrivateLink() {
 
   return (
     <p role="status" className="p-6 text-sm text-slate-600">
-      Ouverture de ton espace…
+      Ouverture de votre espace…
     </p>
   );
 }

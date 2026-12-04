@@ -31,8 +31,8 @@ export function PrivacyWarning({
         <Icon name="alert" className="mt-0.5 size-5" />
         <span>
           <strong className="block">Avant d’envoyer un document</strong>
-          Cette démo utilise l’offre gratuite de Google Gemini, qui peut utiliser les données envoyées. N’envoie aucun
-          document confidentiel, personnel ou sensible. Ton espace est supprimé automatiquement après {days} jours.
+          Cette démo utilise l’offre gratuite de Google Gemini, qui peut utiliser les données envoyées. N’envoyez aucun
+          document confidentiel, personnel ou sensible. Votre espace est supprimé automatiquement après {days} jours.
           <span className="mt-1 block text-xs">En secours, des extraits peuvent aussi être traités par Groq.</span>
         </span>
       </p>

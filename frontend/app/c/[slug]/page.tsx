@@ -132,10 +132,10 @@ function FirstDocument({ slug, processing }: { slug: string; processing: boolean
         <Mark className="w-12" />
       </span>
       <h2 className="mt-5 text-2xl font-bold md:text-3xl">
-        {processing ? "Tes documents sont en cours de traitement…" : "Envoie ton premier document pour commencer"}
+        {processing ? "Vos documents sont en cours de traitement…" : "Envoyez votre premier document pour commencer"}
       </h2>
       <p className="mx-auto mt-3 max-w-md text-slate-600">
-        Tu pourras ensuite poser tes questions : les réponses viendront uniquement de tes documents.
+        Vous pourrez ensuite poser vos questions : les réponses viendront uniquement de vos documents.
       </p>
       <Link href={`/c/${slug}/documents`} className="btn-primary mt-6">
         <Icon name="upload" className="size-4" />

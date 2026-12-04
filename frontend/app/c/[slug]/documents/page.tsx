@@ -61,7 +61,7 @@ function Documents({ collection }: { collection: Collection }) {
   async function upload(files: File[]) {
     if (sending || !files.length) return;
     if (!accepted) {
-      setProblems(["Coche d’abord la case de l’avertissement pour envoyer un document."]);
+      setProblems(["Cochez d’abord la case de l’avertissement pour envoyer un document."]);
       return;
     }
     setProblems([]);
@@ -205,7 +205,7 @@ function Documents({ collection }: { collection: Collection }) {
             )
           ) : docs.length === 0 ? (
             <p className="card p-10 text-center text-sm text-slate-600">
-              {editable ? "Envoie ton premier document pour commencer." : "Aucun document."}
+              {editable ? "Envoyez votre premier document pour commencer." : "Aucun document."}
             </p>
           ) : (
             <ul className="card divide-y divide-slate-100 overflow-hidden">

@@ -29,14 +29,14 @@ export function SpaceCard({ collection, space }: { collection: Collection; space
   return (
     <section aria-labelledby="space-title" className="card space-y-3 p-4 sm:p-5">
       <h3 id="space-title" className="font-bold">
-        Ton lien privé
+        Votre lien privé
       </h3>
-      <p className="text-sm font-medium text-slate-700">Conserve ce lien : sans lui, tu perds l’accès à ton espace.</p>
+      <p className="text-sm font-medium text-slate-700">Conservez ce lien : sans lui, vous perdez l’accès à votre espace.</p>
       <div className="flex flex-wrap gap-2">
         <input
           readOnly
           value={link}
-          aria-label="Lien privé de ton espace"
+          aria-label="Lien privé de votre espace"
           onFocus={(e) => e.target.select()}
           className="min-h-11 min-w-0 flex-1 basis-56 rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm"
         />
@@ -51,7 +51,7 @@ export function SpaceCard({ collection, space }: { collection: Collection; space
         </button>
       </div>
       <p className="text-sm text-slate-600">
-        Toute personne qui a ce lien (et le code d’accès) peut ouvrir ton espace.
+        Toute personne qui a ce lien (et le code d’accès) peut ouvrir votre espace.
         {collection.expires_at && ` Suppression automatique le ${formatDate(collection.expires_at)}.`}
       </p>
       {error && (

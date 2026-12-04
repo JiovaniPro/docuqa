@@ -47,7 +47,7 @@ export function CreateSpace() {
     <form onSubmit={submit} aria-label="Créer mon espace" className="card animate-rise space-y-4 p-4 sm:p-5">
       <div>
         <label htmlFor="space-name" className="block text-sm font-semibold">
-          Nom de ton espace
+          Nom de votre espace
         </label>
         <input
           id="space-name"

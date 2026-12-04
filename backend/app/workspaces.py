@@ -14,7 +14,7 @@ log = logging.getLogger(__name__)
 
 TOKEN_HEADER = "x-workspace-token"
 MAX_TOKENS = 50  # un navigateur ne présente jamais plus de jetons que cela
-DAILY_LIMIT = "La démo a atteint sa limite du jour, réessaie demain."
+DAILY_LIMIT = "La démo a atteint sa limite du jour, réessayez demain."
 _LOCK = 20_260_001  # verrou Postgres : les créations d'espaces passent une par une
 
 
@@ -75,8 +75,8 @@ def create(name: str, ip: str) -> dict:
         ).fetchone()[0]
         if mine >= config.WORKSPACE_CREATIONS_PER_IP:
             raise Refused(
-                f"Tu as déjà créé {config.WORKSPACE_CREATIONS_PER_IP} espaces en 24 heures."
-                " Réessaie demain."
+                f"Vous avez déjà créé {config.WORKSPACE_CREATIONS_PER_IP} espaces en 24 heures."
+                " Réessayez demain."
             )
         active = conn.execute(
             "SELECT count(*) FROM collections WHERE NOT is_demo AND expires_at > now()"
@@ -140,7 +140,7 @@ def reserve_chunks(conn: psycopg.Connection, document_id: int, count: int) -> No
     ).fetchone()[0]
     if used + count > config.WORKSPACE_MAX_CHUNKS:
         raise Refused(
-            f"Ce document dépasse la place restante dans ton espace ({count} passages pour"
+            f"Ce document dépasse la place restante dans votre espace ({count} passages pour"
             f" {config.WORKSPACE_MAX_CHUNKS - used} disponibles).",
             422,
         )

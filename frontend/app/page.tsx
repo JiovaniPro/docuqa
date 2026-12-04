@@ -128,8 +128,8 @@ function CollectionList({ code }: { code: string }) {
               </h2>
               <p className="mt-1 text-slate-600">
                 {mine.length
-                  ? "Visibles uniquement avec ton lien privé."
-                  : "Essaie avec tes propres documents, dans un espace privé et temporaire."}
+                  ? "Visibles uniquement avec votre lien privé."
+                  : "Essayez avec vos propres documents, dans un espace privé et temporaire."}
               </p>
             </div>
             {mine.length > 0 && <Cards collections={mine} />}

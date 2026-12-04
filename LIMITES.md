@@ -36,7 +36,7 @@
 ## Espaces personnels
 
 > **Confidentialité.** Cette démo utilise l'offre gratuite de Google Gemini, qui peut utiliser les
-> données envoyées (en secours, des extraits peuvent aussi être traités par Groq). N'envoie aucun
+> données envoyées (en secours, des extraits peuvent aussi être traités par Groq). N'envoyez aucun
 > document confidentiel, personnel ou sensible. Un espace est supprimé automatiquement après 7 jours.
 
 - **Le lien privé est la seule clé.** Quiconque l'obtient (avec le code d'accès) ouvre l'espace. Il
