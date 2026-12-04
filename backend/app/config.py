@@ -1,4 +1,11 @@
 import os
 
-# ponytail: os.environ suffit ; les autres variables seront ajoutées quand une phase en aura besoin.
 DATABASE_URL = os.environ["DATABASE_URL"]
+
+# Valeurs vides tolérées au démarrage : l'API (et /api/health) tourne même sans clés.
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+LLM_MODEL = os.getenv("LLM_MODEL", "")
+FALLBACK_LLM_MODEL = os.getenv("FALLBACK_LLM_MODEL", "")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "")
+EMBEDDING_DIM = int(os.getenv("EMBEDDING_DIM") or 768)  # doit rester égal à vector(768) en base

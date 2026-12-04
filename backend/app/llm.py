@@ -1,0 +1,168 @@
+"""Couche LLM : chat Gemini (secours Groq), embeddings Gemini, retries et journal llm_calls."""
+
+import logging
+import time
+from functools import lru_cache
+
+from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
+from langchain_groq import ChatGroq
+from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
+
+from app import config, db
+
+log = logging.getLogger(__name__)
+
+MAX_ATTEMPTS = 3  # par fournisseur
+TIMEOUT_S = 60
+EMBED_BATCH = 50
+
+
+class LLMUnavailable(Exception):
+    """Message affichable à l'utilisateur quand plus aucun fournisseur ne répond."""
+
+
+# Les retries intégrés des SDK sont coupés : tenacity les gère, pour journaliser chaque tentative.
+@lru_cache
+def _gemini(temperature: float) -> ChatGoogleGenerativeAI:
+    return ChatGoogleGenerativeAI(
+        model=config.LLM_MODEL,
+        google_api_key=config.GOOGLE_API_KEY,
+        temperature=temperature,
+        timeout=TIMEOUT_S,
+        max_retries=1,  # 1 = un seul essai (0 voudrait dire "défaut du SDK")
+    )
+
+
+@lru_cache
+def _groq(temperature: float) -> ChatGroq:
+    return ChatGroq(
+        model=config.FALLBACK_LLM_MODEL,
+        api_key=config.GROQ_API_KEY,
+        temperature=temperature,
+        timeout=TIMEOUT_S,
+        max_retries=0,
+    )
+
+
+@lru_cache
+def _embedder() -> GoogleGenerativeAIEmbeddings:
+    # Embedding : un texte transformé en vecteur ; la proximité des vecteurs reflète celle du sens.
+    # Le modèle produit 3072 dimensions par défaut, on tronque à 768 (limite HNSW : 2000).
+    # La distance cosinus de pgvector ignore la norme : pas besoin de renormaliser.
+    return GoogleGenerativeAIEmbeddings(
+        model=config.EMBEDDING_MODEL,
+        google_api_key=config.GOOGLE_API_KEY,
+        output_dimensionality=config.EMBEDDING_DIM,
+    )
+
+
+def is_retryable(exc: BaseException | None) -> bool:
+    """429 (quota) ou 5xx. LangChain enveloppe les erreurs, d'où la remontée des causes."""
+    while exc is not None:
+        for attr in ("status_code", "code"):
+            status = getattr(exc, attr, None)
+            if isinstance(status, int):
+                return status == 429 or 500 <= status < 600
+        exc = exc.__cause__
+    return False
+
+
+def redact(text: str) -> str:
+    """Masque les clés API avant tout affichage ou stockage d'un message d'erreur."""
+    for key in (config.GOOGLE_API_KEY, config.GROQ_API_KEY):
+        if key:
+            text = text.replace(key, "***")
+    return text[:500]
+
+
+def _record(operation, provider, model, started, result=None, error=None) -> None:
+    usage = getattr(result, "usage_metadata", None) or {}  # absent pour les embeddings
+    try:
+        with db.connect() as conn:
+            conn.execute(
+                "INSERT INTO llm_calls (operation, provider, model, input_tokens, output_tokens,"
+                " latency_ms, success, error) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    operation,
+                    provider,
+                    model,
+                    usage.get("input_tokens"),
+                    usage.get("output_tokens"),
+                    int((time.perf_counter() - started) * 1000),
+                    error is None,
+                    redact(f"{type(error).__name__}: {error}") if error else None,
+                ),
+            )
+    except Exception:
+        log.exception("Écriture llm_calls impossible")  # le journal ne doit pas casser la réponse
+
+
+def _call(operation: str, provider: str, model: str, fn):
+    """Exécute fn avec backoff sur 429/5xx. Chaque tentative = une ligne dans llm_calls."""
+    # Backoff exponentiel : on attend 1 s puis 2 s... pour laisser le quota ou le serveur se rétablir.
+    retrying = Retrying(
+        stop=stop_after_attempt(MAX_ATTEMPTS),
+        wait=wait_exponential(multiplier=1, max=8),
+        retry=retry_if_exception(is_retryable),
+        reraise=True,
+    )
+    for attempt in retrying:
+        with attempt:
+            started = time.perf_counter()
+            try:
+                result = fn()
+            except Exception as exc:
+                _record(operation, provider, model, started, error=exc)
+                raise
+            _record(operation, provider, model, started, result=result)
+            return result
+
+
+def _unavailable() -> LLMUnavailable:
+    return LLMUnavailable(
+        "Le service d'IA est momentanément indisponible (quota atteint ou panne)."
+        " Réessayez dans quelques minutes."
+    )
+
+
+def chat(messages, operation: str, temperature: float = 0.2):
+    """Renvoie un AIMessage (texte dans .text). operation : rewrite | answer | judge."""
+    try:
+        return _call(operation, "gemini", config.LLM_MODEL,
+                     lambda: _gemini(temperature).invoke(messages))
+    except Exception as exc:
+        if not is_retryable(exc):  # clé invalide, modèle inconnu... : à corriger, pas à masquer
+            raise
+        log.warning("Gemini indisponible après %d essais, bascule vers Groq", MAX_ATTEMPTS)
+
+    # Fallback : un second fournisseur indépendant prend le relais, avec son propre quota.
+    try:
+        return _call(operation, "groq", config.FALLBACK_LLM_MODEL,
+                     lambda: _groq(temperature).invoke(messages))
+    except Exception as exc:
+        if not is_retryable(exc):
+            raise
+        raise _unavailable() from exc
+
+
+# Pas de secours pour les embeddings : deux modèles produisent des espaces vectoriels incompatibles.
+def _embed(operation: str, fn):
+    try:
+        return _call(operation, "gemini", config.EMBEDDING_MODEL, fn)
+    except Exception as exc:
+        if not is_retryable(exc):
+            raise
+        raise _unavailable() from exc
+
+
+def embed_docs(texts: list[str]) -> list[list[float]]:
+    vectors = []
+    for i in range(0, len(texts), EMBED_BATCH):
+        batch = texts[i : i + EMBED_BATCH]
+        vectors += _embed("embed_docs", lambda: _embedder().embed_documents(batch))
+    return vectors
+
+
+def embed_query(text: str) -> list[float]:
+    # LangChain précise task_type (question vs document), ce qui améliore la recherche.
+    return _embed("embed_query", lambda: _embedder().embed_query(text))
