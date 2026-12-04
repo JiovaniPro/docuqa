@@ -5,7 +5,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from app import config, llm, retrieval
-from app.agent import graph, memory, tools
+from app.agent import graph, memory, qualification, tools
 from test_workspaces import client, database, sql  # noqa: F401 (fixtures)
 
 HIT = retrieval.Hit(7, "CGV.pdf", 2, "Livraison dans un rayon de 8 km.", 0.9, 1, 1, 0.03)
@@ -132,7 +132,8 @@ def test_a_full_turn_searches_records_qualifies_and_stops_on_a_proposal(agent):
     )
     assert result["resultat"] == {
         "type": "reponse",
-        "texte": "Nous livrons dans un rayon de 8 km [1].",
+        "texte": "Nous livrons dans un rayon de 8 km [1]."
+        + qualification.sentence(["email", "date_souhaitee", "nom"], "vous").join([chr(10) * 2, ""]),
         "citations": [{"n": 1, "chunk_id": 7, "document": "CGV.pdf", "page": 2, "content": HIT.content}],
         "sujets_sensibles": [],
     }
@@ -432,15 +433,45 @@ def test_out_of_area_is_cold_whatever_the_volume_and_the_order_of_calls(agent):
     assert scores == [("froid", "Hors zone de livraison.")] * 2
 
 
-def test_missing_fields_are_computed_by_the_code_and_kept_in_the_state(agent):
-    _, model = agent(
-        ai(call("enregistrer_infos_prospect", nom="Léa", lieu="Angers", quantite=3)), ai(propose("Ok", ()))
+def test_the_code_itself_writes_the_questions_of_a_commercial_request(agent):
+    # Le modèle ne demande rien : la phrase est ajoutée par le code, avant la signature.
+    result, model = agent(
+        ai(call("enregistrer_infos_prospect", quantite=200)), ai(propose("Merci.\nDémo", ()))
     )
-    asked = "Informations manquantes à demander : "
-    assert asked + "nom, adresse e-mail, besoin, quantité, date souhaitée, lieu" in model.seen[0][-1].content
-    assert asked + "adresse e-mail, besoin, date souhaitée." in model.tool_results()[0].content
-    _, model = agent(ai(propose("Merci.", ())), message="Merci")
-    assert asked + "adresse e-mail, besoin, date souhaitée" in model.seen[0][-1].content
+    assert result["resultat"]["texte"] == (
+        "Merci.\n\nPour avancer sur votre demande, pourriez-vous nous indiquer votre adresse e-mail, "
+        "la date souhaitée et votre nom ?\n\nDémo"
+    )
+    assert sql("SELECT reponse_proposee FROM approvals") == [(result["resultat"]["texte"],)]
+    assert "Ne posez aucune question" in model.seen[0][0].content
+
+
+def test_the_same_card_gets_the_same_questions(agent):
+    texts = set()
+    for _ in range(2):
+        conversation = graph.new_conversation(agent.collection)
+        result, _ = agent(
+            ai(call("enregistrer_infos_prospect", quantite=3, nom="Léa")),
+            ai(propose("Merci.", ())),
+            conversation=conversation,
+        )
+        texts.add(result["resultat"]["texte"])
+    assert texts == {
+        "Merci.\n\nPour avancer sur votre demande, pourriez-vous nous indiquer votre adresse e-mail, "
+        "la date souhaitée et votre besoin ?"
+    }
+
+
+@pytest.mark.parametrize(
+    "message, calls",
+    [
+        ("Vous livrez à Angers ?", [("enregistrer_infos_prospect", {"lieu": "Angers"})]),
+        ("Mes 200 pièces sont arrivées abîmées.", [("enregistrer_infos_prospect", {"quantite": 200})]),
+    ],
+)
+def test_an_information_question_or_a_complaint_gets_no_question(agent, message, calls):
+    result, _ = agent(ai(*(call(name, **args) for name, args in calls)), ai(propose("Merci.", ())), message=message)
+    assert result["resultat"]["texte"] == "Merci."
 
 
 def test_the_zone_is_confirmed_with_the_proposal_once_everything_has_been_read(agent):

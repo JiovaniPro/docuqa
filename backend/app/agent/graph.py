@@ -10,7 +10,8 @@ import json
 import logging
 import secrets
 import time
-from contextlib import contextmanager
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Annotated, TypedDict
 
 import psycopg
@@ -31,7 +32,7 @@ KNOWN_FIELDS = (
     "nom", "email", "entreprise", "besoin", "quantite", "date_souhaitee", "lieu", "budget", "score",
 )
 DECISIONS = ("approuve", "modifie", "rejete")
-_LOCK = 20_260_002  # verrou Postgres : un seul tour à la fois par conversation
+BUSY = "Un tour est déjà en cours sur cette conversation. Réessayez dans un instant."
 
 
 # Uniquement des valeurs simples : l'état est sauvegardé par le checkpointer.
@@ -45,7 +46,7 @@ class State(TypedDict):
     modeles: list
     passages: list[dict]  # extraits vus pendant ce tour, seuls citables
     appels_outils: list[str]
-    champs_manquants: list[str]  # calculés par le code, à demander au prospect
+    champs_manquants: list[str]  # les questions choisies par le code pour cette réponse
     resultat: dict | None  # ce que l'agent propose
     raisons: list[str]  # pourquoi la politique demande une validation
     approbation_id: int | None
@@ -54,7 +55,7 @@ class State(TypedDict):
 
 
 class DecisionRefused(Exception):
-    """Décision du gérant impossible ; le message est affichable."""
+    """Message, décision ou relance impossible pour le moment ; le message est affichable."""
 
     def __init__(self, message: str, status: int):
         super().__init__(message)
@@ -151,7 +152,6 @@ def tools_node(state: State) -> dict:
         "messages": answers,
         "passages": turn["passages"],
         "appels_outils": seen,
-        "champs_manquants": turn["champs_manquants"],
         "resultat": turn["resultat"],
     }
 
@@ -170,11 +170,32 @@ def _prospect_messages(conversation_id: int) -> tuple[list[str], list[str]]:
     return current, [m["texte"] for m in history if m["auteur"] == "prospect"]
 
 
+def _with_questions(state: State, result: dict, current: list[str], profile) -> tuple[dict, list[str]]:
+    """Ajoute à la réponse les questions que la fiche, désormais complète pour ce tour, justifie."""
+    if result["type"] != "reponse" or policy.is_complaint(current):
+        return result, []
+    row = _one(
+        "SELECT p.* FROM prospects p JOIN conversations c ON c.prospect_id = p.id WHERE c.id = %s",
+        (state["conversation_id"],),
+    )
+    fields = qualification.questions(row, row["criteres"])
+    asked = qualification.sentence(fields, profile.ton)
+    if not asked:
+        return result, []
+    body, signature = result["texte"].rstrip(), profile.signature or profile.nom
+    if body.endswith(signature):
+        text = f"{body[: -len(signature)].rstrip()}\n\n{asked}\n\n{signature}"
+    else:
+        text = f"{body}\n\n{asked}"
+    return {**result, "texte": text}, fields
+
+
 def policy_node(state: State) -> dict:
-    result = state["resultat"]
+    result, fields = state["resultat"], []
     try:
         profile = profiles.get(state["collection_id"])
         current, every = _prospect_messages(state["conversation_id"])
+        result, fields = _with_questions(state, result, current, profile)
         verdict = policy.evaluate(
             result, current, every, profile.mode_envoi, profile.sujets_sensibles, state["apres_rejet"]
         )
@@ -186,8 +207,10 @@ def policy_node(state: State) -> dict:
         state["run_id"], "politique", {"injection": verdict.injection, "envoi_automatique": verdict.auto},
         reasons or "envoi automatique autorisé", 0, False,
     )
+    done = {"resultat": result, "champs_manquants": fields}
     if verdict.auto:
-        return {"raisons": [], "envoi": {"auteur": "agent", "texte": result["texte"], "citations": result["citations"]}}
+        send = {"auteur": "agent", "texte": result["texte"], "citations": result["citations"]}
+        return {**done, "raisons": [], "envoi": send}
     # La demande de validation est créée ici et non dans le nœud suivant, qui sera rejoué à la reprise.
     with db.connect() as conn:
         approval_id = conn.execute(
@@ -197,31 +220,27 @@ def policy_node(state: State) -> dict:
              Jsonb(result.get("citations", []))),
         ).fetchone()[0]
         conn.execute("UPDATE conversations SET statut = 'a_valider' WHERE id = %s", (state["conversation_id"],))
-    return {"raisons": verdict.reasons, "approbation_id": approval_id, "envoi": None}
+    return {**done, "raisons": verdict.reasons, "approbation_id": approval_id, "envoi": None}
 
 
 def validation_node(state: State) -> dict:
     # interrupt() met le graphe en pause. À la reprise, ce nœud repart du début et interrupt() renvoie
-    # la décision : rien ne doit donc être écrit avant cette ligne.
+    # la décision : rien ne doit donc être écrit avant cette ligne. La décision elle-même est déjà
+    # enregistrée (prepare_decision) : une coupure ici ne la fait pas perdre.
     answer = interrupt({"approbation_id": state["approbation_id"]})
     decision, instruction = answer["decision"], answer.get("consigne")
     result = state["resultat"]
     text = answer["texte"] if decision == "modifie" else result.get("texte", "")
-    with db.connect() as conn:
-        conn.execute(
-            "UPDATE approvals SET decision = %s, texte_final = %s, consigne = %s, decided_at = now()"
-            " WHERE id = %s AND decision IS NULL",
-            (decision, None if decision == "rejete" else text, instruction, state["approbation_id"]),
-        )
-        if decision == "rejete":
-            conn.execute("UPDATE conversations SET statut = 'ouverte' WHERE id = %s", (state["conversation_id"],))
     journal.log_tool(answer["run_id"], "decision_gerant", {"decision": decision}, instruction or text, 0, False)
     turn = {**_fresh_turn(), "run_id": answer["run_id"]}
     if decision == "rejete":
         return {**turn, "resultat": None, "apres_rejet": True, "messages": [HumanMessage(prompts.rejection(instruction))]}
-    kept = [c for c in result.get("citations", []) if f"[{c['n']}]" in text]
-    author = "gerant" if decision == "modifie" else "agent"
-    return {**turn, "envoi": {"auteur": author, "texte": text, "citations": kept}}
+    return {**turn, "envoi": _manual_send(decision, text, result.get("citations", []))}
+
+
+def _manual_send(decision: str, text: str, citations: list[dict]) -> dict:
+    kept = [c for c in citations if f"[{c['n']}]" in text]
+    return {"auteur": "gerant" if decision == "modifie" else "agent", "texte": text, "citations": kept}
 
 
 def send_node(state: State) -> dict:
@@ -250,6 +269,12 @@ def send_node(state: State) -> dict:
 # ---------------------------------------------------------------- assemblage
 
 
+def at_start(state: State) -> str:
+    if state["envoi"]:  # relance d'une réponse déjà validée mais jamais partie
+        return "envoyer"
+    return "politique" if state["resultat"] else "agent"  # plafond du jour : droit au gérant
+
+
 def after_agent(state: State) -> str:
     if state["resultat"]:
         return "politique"
@@ -276,7 +301,7 @@ def build() -> StateGraph:
     builder.add_node("politique", policy_node)
     builder.add_node("validation", validation_node)
     builder.add_node("envoyer", send_node)
-    builder.add_edge(START, "agent")
+    builder.add_conditional_edges(START, at_start, ["agent", "politique", "envoyer"])
     builder.add_conditional_edges("agent", after_agent, ["agent", "outils", "politique"])
     builder.add_conditional_edges("outils", after_tools, ["agent", "politique"])
     builder.add_conditional_edges("politique", after_policy, ["envoyer", "validation"])
@@ -293,46 +318,50 @@ def _config(thread_id: str) -> dict:
     return {"configurable": {"thread_id": thread_id}, "recursion_limit": 3 * config.AGENT_MAX_LLM_CALLS + 10}
 
 
-@contextmanager
-def _locked(conversation_id: int):
-    """Deux messages ou deux décisions sur la même conversation passent l'un après l'autre."""
-    with psycopg.connect(db.DATABASE_URL, autocommit=True) as conn:
-        conn.execute("SELECT pg_advisory_lock(%s, %s)", (_LOCK, conversation_id))
-        yield  # le verrou est rendu à la fermeture de la connexion
+@dataclass
+class Job:
+    """Un tour ouvert et enregistré, prêt à être exécuté (tout de suite ou en tâche de fond)."""
+
+    run_id: int
+    conversation_id: int
+    thread_id: str
+    build: Callable  # fabrique l'entrée du graphe au moment de l'exécution
+    held: bool = False  # plafond du jour atteint : aucun appel au modèle
 
 
-def _drive(graph_input, thread_id: str, run_id: int, on_update) -> dict:
+def execute(job: Job, on_update=None) -> dict:
     """Fait avancer le graphe jusqu'à la fin ou jusqu'à la pause, et clôt la ligne agent_runs."""
     last = {"appels_llm": 0, "modeles": []}
     try:
-        with llm.tracking_run(run_id), memory.saver() as checkpointer:
+        with llm.tracking_run(job.run_id), memory.saver() as checkpointer:
             compiled = BUILDER.compile(checkpointer=checkpointer)
-            for mode, chunk in compiled.stream(graph_input, _config(thread_id), stream_mode=["updates", "values"]):
+            stream = compiled.stream(job.build(), _config(job.thread_id), stream_mode=["updates", "values"])
+            for mode, chunk in stream:
                 if mode == "values":
                     last = chunk
                 elif on_update:
                     for node, changes in chunk.items():
                         if changes and not node.startswith("__"):
                             on_update(node, changes)
-            snapshot = compiled.get_state(_config(thread_id))
-    except Exception as exc:
+            snapshot = compiled.get_state(_config(job.thread_id))
+    except BaseException as exc:  # y compris une interruption clavier : le tour ne reste pas « en cours »
         reason = llm.redact(f"{type(exc).__name__}: {exc}")
-        journal.finish_run(run_id, "erreur", last.get("appels_llm", 0), reason, last.get("modeles", []))
+        journal.finish_run(job.run_id, "erreur", last.get("appels_llm", 0), reason, last.get("modeles", []))
         raise
     state, waiting = snapshot.values, bool(snapshot.interrupts)
     result = state["resultat"]
     reason = "reponse_proposee" if result["type"] == "reponse" else result["raison"]
-    journal.finish_run(run_id, "a_valider" if waiting else "envoye", state["appels_llm"], reason, state["modeles"])
+    journal.finish_run(job.run_id, "a_valider" if waiting else "envoye", state["appels_llm"], reason, state["modeles"])
     return {
-        "run_id": run_id,
+        "run_id": job.run_id,
         "resultat": result,
         "envoye": not waiting,
         "approbation": {"id": state["approbation_id"], "raisons": state["raisons"]} if waiting else None,
     }
 
 
-def new_conversation(collection_id: int) -> int:
-    """Crée la fiche prospect et sa conversation. Le jeton du prospect sera remis par l'API (phase 4)."""
+def new_conversation(collection_id: int, token_hash: str | None = None) -> int:
+    """Crée la fiche prospect et sa conversation."""
     with db.connect() as conn:
         prospect_id = conn.execute(
             "INSERT INTO prospects (collection_id) VALUES (%s) RETURNING id", (collection_id,)
@@ -341,71 +370,98 @@ def new_conversation(collection_id: int) -> int:
             "INSERT INTO conversations (prospect_id, collection_id, thread_id, token_hash)"
             " VALUES (%s, %s, %s, %s) RETURNING id",
             (prospect_id, collection_id, secrets.token_hex(16),
-             workspaces.token_hash(secrets.token_urlsafe(32))),
+             token_hash or workspaces.token_hash(secrets.token_urlsafe(32))),
         ).fetchone()[0]
 
 
-def _receive(conversation_id: int, message: str) -> tuple[dict, dict]:
-    """Enregistre le message du prospect ; renvoie la conversation et la fiche connue."""
+def _one(sql: str, params: tuple, conn=None) -> dict | None:
+    if conn is not None:
+        return conn.cursor(row_factory=dict_row).execute(sql, params).fetchone()
+    with db.connect() as own:
+        return own.cursor(row_factory=dict_row).execute(sql, params).fetchone()
+
+
+def _open_run(conn, conversation_id: int, trigger: str, approval_id: int | None = None) -> int:
+    try:
+        return journal.start_run(conversation_id, trigger, conn, approval_id)
+    except psycopg.errors.UniqueViolation as exc:
+        raise DecisionRefused(BUSY, 409) from exc
+
+
+def _replace_pending(conn, conversation_id: int) -> None:
+    """Une proposition en attente ne répond plus à la situation : elle est remplacée."""
+    conn.execute(
+        "UPDATE approvals SET decision = 'perime', decided_at = now()"
+        " WHERE conversation_id = %s AND decision IS NULL",
+        (conversation_id,),
+    )
+    conn.execute("UPDATE conversations SET statut = 'ouverte' WHERE id = %s", (conversation_id,))
+
+
+def _turn_input(conversation_id: int, run_id: int, result: dict | None = None, send: dict | None = None,
+                instruction: str | None = None) -> State:
+    """État de départ d'un tour, reconstruit depuis la base."""
+    row = _one(
+        f"SELECT c.collection_id, {', '.join('p.' + f for f in KNOWN_FIELDS)}"
+        " FROM conversations c JOIN prospects p ON p.id = c.prospect_id WHERE c.id = %s",
+        (conversation_id,),
+    )
+    collection_id = row.pop("collection_id")
+    known = {name: value for name, value in row.items() if value is not None}
+    prompt = prompts.messages(profiles.get(collection_id), tools.history(conversation_id), known)
+    if instruction:
+        prompt.append(HumanMessage(prompts.rejection(instruction)))
+    return {
+        # Le fil garde l'état d'un tour à l'autre : on repart des messages reconstruits depuis la base.
+        "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *prompt],
+        "collection_id": collection_id,
+        "conversation_id": conversation_id,
+        "run_id": run_id,
+        **_fresh_turn(),
+        "passages": [],
+        "champs_manquants": [],
+        "resultat": result,
+        "raisons": [],
+        "approbation_id": None,
+        "apres_rejet": bool(instruction),
+        "envoi": send,
+    }
+
+
+def _within_daily_cap(conn, cap: int) -> bool:
+    """Débite une exécution du jour, en une instruction atomique."""
+    return conn.execute(
+        "INSERT INTO agent_daily_usage (day, runs) SELECT current_date, 1 WHERE %(cap)s >= 1"
+        " ON CONFLICT (day) DO UPDATE SET runs = agent_daily_usage.runs + 1"
+        " WHERE agent_daily_usage.runs < %(cap)s RETURNING runs",
+        {"cap": cap},
+    ).fetchone() is not None
+
+
+def receive(conversation_id: int, message: str, daily_cap: int | None = None) -> Job:
+    """Enregistre le message du prospect et ouvre son tour, en une seule transaction."""
     with db.connect() as conn:
-        row = conn.cursor(row_factory=dict_row).execute(
-            f"SELECT c.collection_id, c.thread_id, {', '.join('p.' + f for f in KNOWN_FIELDS)}"
-            " FROM conversations c JOIN prospects p ON p.id = c.prospect_id WHERE c.id = %s",
-            (conversation_id,),
-        ).fetchone()
-        if row is None:
+        talk = _one("SELECT thread_id FROM conversations WHERE id = %s", (conversation_id,), conn)
+        if talk is None:
             raise ValueError(f"Conversation inconnue : {conversation_id}")
+        run_id = _open_run(conn, conversation_id, "message")
+        held = daily_cap is not None and not _within_daily_cap(conn, daily_cap)
         conn.execute(
             "INSERT INTO messages (conversation_id, auteur, texte) VALUES (%s, 'prospect', %s)",
             (conversation_id, message),
         )
-        # Une proposition en attente ne répond plus à la dernière question : elle est remplacée.
+        _replace_pending(conn, conversation_id)
         conn.execute(
-            "UPDATE approvals SET decision = 'perime', decided_at = now()"
-            " WHERE conversation_id = %s AND decision IS NULL",
-            (conversation_id,),
+            "UPDATE conversations SET derniere_activite_prospect = now() WHERE id = %s", (conversation_id,)
         )
-        conn.execute(
-            "UPDATE conversations SET derniere_activite_prospect = now(), statut = 'ouverte' WHERE id = %s",
-            (conversation_id,),
-        )
-    conversation = {"collection_id": row.pop("collection_id"), "thread_id": row.pop("thread_id")}
-    return conversation, {name: value for name, value in row.items() if value is not None}
+    result = {"type": "humain", "raison": "plafond quotidien atteint"} if held else None
+    return Job(run_id, conversation_id, talk["thread_id"],
+               lambda: _turn_input(conversation_id, run_id, result=result), held)
 
 
-def run_turn(conversation_id: int, message: str, on_update=None) -> dict:
-    """Un tour : du message du prospect à l'envoi, ou à la mise en attente d'une validation.
-
-    on_update(nœud, changements) est appelé après chaque nœud, pour afficher la trace en direct.
-    """
-    with _locked(conversation_id):
-        conversation, known = _receive(conversation_id, message)
-        run_id = journal.start_run(conversation_id, "message")
-        missing = qualification.missing(known)
-        prompt = prompts.messages(
-            profiles.get(conversation["collection_id"]), tools.history(conversation_id), known, missing
-        )
-        state: State = {
-            # Le fil garde l'état d'un tour à l'autre : on repart des messages reconstruits depuis la base.
-            "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *prompt],
-            "collection_id": conversation["collection_id"],
-            "conversation_id": conversation_id,
-            "run_id": run_id,
-            **_fresh_turn(),
-            "passages": [],
-            "champs_manquants": missing,
-            "resultat": None,
-            "raisons": [],
-            "approbation_id": None,
-            "apres_rejet": False,
-            "envoi": None,
-        }
-        return _drive(state, conversation["thread_id"], run_id, on_update)
-
-
-def decide(approval_id: int, decision: str, texte: str | None = None, consigne: str | None = None,
-           on_update=None) -> dict:
-    """Décision du gérant : approuve, modifie (avec texte) ou rejete (avec consigne). Reprend le graphe."""
+def prepare_decision(approval_id: int, decision: str, texte: str | None = None,
+                     consigne: str | None = None) -> Job:
+    """Contrôle et enregistre la décision du gérant ; le graphe reprendra à l'exécution."""
     texte, consigne = (texte or "").strip(), (consigne or "").strip()
     if decision not in DECISIONS:
         raise DecisionRefused("Décision inconnue.", 422)
@@ -413,29 +469,81 @@ def decide(approval_id: int, decision: str, texte: str | None = None, consigne: 
         raise DecisionRefused("Saisissez le texte modifié.", 422)
     if decision == "rejete" and not consigne:
         raise DecisionRefused("Indiquez une consigne pour la nouvelle proposition.", 422)
-    query = (
+    row = _one(
         "SELECT a.conversation_id, a.decision, a.reponse_proposee, c.thread_id FROM approvals a"
-        " JOIN conversations c ON c.id = a.conversation_id WHERE a.id = %s"
+        " JOIN conversations c ON c.id = a.conversation_id WHERE a.id = %s",
+        (approval_id,),
     )
+    if row is None:
+        raise DecisionRefused("Demande de validation inconnue.", 404)
+    done = "Cette demande a déjà été traitée ou remplacée."
+    if row["decision"]:
+        raise DecisionRefused(done, 409)
+    if decision == "approuve" and not row["reponse_proposee"]:
+        raise DecisionRefused("Il n'y a aucune réponse à approuver : rédigez-la ou rejetez.", 422)
+    with memory.saver() as checkpointer:
+        snapshot = BUILDER.compile(checkpointer=checkpointer).get_state(_config(row["thread_id"]))
+    if [i.value.get("approbation_id") for i in snapshot.interrupts] != [approval_id]:
+        raise DecisionRefused("Le tour correspondant ne peut plus être repris.", 409)
+    final = texte if decision == "modifie" else row["reponse_proposee"]
+    with db.connect() as conn:  # ouvrir le tour et décider : les deux, ou rien
+        run_id = _open_run(conn, row["conversation_id"], "reprise", approval_id)
+        updated = conn.execute(
+            "UPDATE approvals SET decision = %s, texte_final = %s, consigne = %s, decided_at = now()"
+            " WHERE id = %s AND decision IS NULL RETURNING id",
+            (decision, None if decision == "rejete" else final, consigne or None, approval_id),
+        ).fetchone()
+        if updated is None:
+            raise DecisionRefused(done, 409)
+        if decision == "rejete":
+            conn.execute("UPDATE conversations SET statut = 'ouverte' WHERE id = %s", (row["conversation_id"],))
+    # Command(resume=...) : la valeur devient le résultat de interrupt() dans le nœud en pause.
+    answer = {"decision": decision, "texte": texte, "consigne": consigne or None, "run_id": run_id}
+    return Job(run_id, row["conversation_id"], row["thread_id"], lambda: Command(resume=answer))
 
-    def load() -> dict:
-        with db.connect() as conn:
-            row = conn.cursor(row_factory=dict_row).execute(query, (approval_id,)).fetchone()
-        if row is None:
-            raise DecisionRefused("Demande de validation inconnue.", 404)
-        return row
 
-    with _locked(load()["conversation_id"]):
-        row = load()  # relu sous verrou : une autre décision a pu passer
-        if row["decision"]:
-            raise DecisionRefused("Cette demande a déjà été traitée ou remplacée.", 409)
-        if decision == "approuve" and not row["reponse_proposee"]:
-            raise DecisionRefused("Il n'y a aucune réponse à approuver : rédigez-la ou rejetez.", 422)
-        with memory.saver() as checkpointer:
-            snapshot = BUILDER.compile(checkpointer=checkpointer).get_state(_config(row["thread_id"]))
-        if [i.value.get("approbation_id") for i in snapshot.interrupts] != [approval_id]:
-            raise DecisionRefused("Le tour correspondant ne peut plus être repris.", 409)
-        run_id = journal.start_run(row["conversation_id"], "reprise")
-        # Command(resume=...) : la valeur devient le résultat de interrupt() dans le nœud en pause.
-        answer = {"decision": decision, "texte": texte, "consigne": consigne or None, "run_id": run_id}
-        return _drive(Command(resume=answer), row["thread_id"], run_id, on_update)
+def prepare_relaunch(run_id: int) -> Job:
+    """Rouvre un tour en erreur (redémarrage, panne). Une décision déjà prise par le gérant est gardée."""
+    row = _one(
+        "SELECT r.conversation_id, r.statut, r.declencheur, r.approval_id, c.thread_id,"
+        " (SELECT m.auteur FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS dernier"
+        " FROM agent_runs r JOIN conversations c ON c.id = r.conversation_id WHERE r.id = %s",
+        (run_id,),
+    )
+    if row is None:
+        raise DecisionRefused("Tour inconnu.", 404)
+    if row["statut"] != "erreur":
+        raise DecisionRefused("Seul un tour en erreur peut être relancé.", 409)
+    conversation_id = row["conversation_id"]
+    approval = row["approval_id"] and _one(
+        "SELECT decision, texte_final, consigne, citations FROM approvals WHERE id = %s", (row["approval_id"],)
+    )
+    if not approval and row["dernier"] != "prospect":
+        raise DecisionRefused("Le prospect a déjà reçu une réponse.", 409)
+    with db.connect() as conn:
+        new_id = _open_run(conn, conversation_id, row["declencheur"], row["approval_id"])
+        if _one("SELECT 1 FROM agent_runs WHERE conversation_id = %s AND id > %s AND id <> %s",
+                (conversation_id, run_id, new_id), conn):
+            raise DecisionRefused("Ce tour a déjà été remplacé par un autre.", 409)
+        if _one("SELECT 1 FROM messages WHERE run_id = %s", (run_id,), conn):
+            raise DecisionRefused("La réponse de ce tour est déjà partie.", 409)
+        _replace_pending(conn, conversation_id)
+    options = {}
+    if approval and approval["decision"] == "rejete":
+        options = {"instruction": approval["consigne"]}
+    elif approval:
+        send = _manual_send(approval["decision"], approval["texte_final"], approval["citations"])
+        options = {"send": send, "result": {"type": "reponse", **send, "sujets_sensibles": []}}
+    return Job(new_id, conversation_id, row["thread_id"],
+               lambda: _turn_input(conversation_id, new_id, **options))
+
+
+def run_turn(conversation_id: int, message: str, on_update=None) -> dict:
+    """Un tour complet et immédiat (ligne de commande, tests, évaluation)."""
+    return execute(receive(conversation_id, message), on_update)
+
+
+def decide(approval_id: int, decision: str, texte: str | None = None, consigne: str | None = None,
+           on_update=None) -> dict:
+    """Décision du gérant appliquée immédiatement : approuve, modifie ou rejete."""
+    return execute(prepare_decision(approval_id, decision, texte, consigne), on_update)

@@ -185,8 +185,7 @@ def _requalify(turn: dict, new_criteria: dict) -> str:
             " WHERE id = %s",
             (Jsonb(criteria), score, why, card["id"]),
         )
-    turn["champs_manquants"] = qualification.missing(card)
-    return f"Score calculé : {score}. Informations manquantes à demander : {qualification.describe(turn['champs_manquants'])}."
+    return f"Score calculé : {score}."
 
 
 def _qualify(args: qualifier_prospect, turn: dict) -> str:

@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import re
 import socket
 import threading
 import zipfile
@@ -260,9 +261,9 @@ def test_every_api_route_but_health_requires_the_code(client):
     paths = main.app.openapi()["paths"]
     checked = 0
     for path, operations in paths.items():
-        if path == "/api/health":
+        if path == "/api/health" or path.startswith("/api/contact/"):  # page contact : publique
             continue
-        url = path.replace("{slug}", "x").replace("{document_id}", "1")
+        url = re.sub(r"\{\w+\}", "1", path)
         for method in operations:
             assert client.request(method, url, headers={"X-Access-Code": ""}).status_code == 401, path
             checked += 1

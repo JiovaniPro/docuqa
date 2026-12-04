@@ -7,12 +7,14 @@ from app import db
 SUMMARY_CHARS = 300
 
 
-def start_run(conversation_id: int, trigger: str) -> int:
-    with db.connect() as conn:
-        return conn.execute(
-            "INSERT INTO agent_runs (conversation_id, declencheur) VALUES (%s, %s) RETURNING id",
-            (conversation_id, trigger),
-        ).fetchone()[0]
+def start_run(conversation_id: int, trigger: str, conn=None, approval_id: int | None = None) -> int:
+    """Ouvre un tour. La base refuse un second tour « en cours » sur la même conversation."""
+    sql = "INSERT INTO agent_runs (conversation_id, declencheur, approval_id) VALUES (%s, %s, %s) RETURNING id"
+    params = (conversation_id, trigger, approval_id)
+    if conn is not None:
+        return conn.execute(sql, params).fetchone()[0]
+    with db.connect() as own:
+        return own.execute(sql, params).fetchone()[0]
 
 
 def log_tool(run_id: int, name: str, arguments: dict, result: str, duration_ms: int, error: bool) -> None:
@@ -35,6 +37,12 @@ def log_tool(run_id: int, name: str, arguments: dict, result: str, duration_ms: 
 def finish_run(run_id: int, status: str, steps: int, reason: str, models: list) -> None:
     """models : (fournisseur, modèle) de chaque appel réussi, dans l'ordre."""
     with db.connect() as conn:
+        if status == "erreur":  # la conversation le montre au gérant, qui pourra relancer
+            conn.execute(
+                "UPDATE conversations SET statut = 'erreur'"
+                " WHERE id = (SELECT conversation_id FROM agent_runs WHERE id = %s)",
+                (run_id,),
+            )
         conn.execute(
             "UPDATE agent_runs SET fin = now(), statut = %s, nb_etapes = %s, raison_arret = %s,"
             " modele_principal = %s, bascule_groq = %s WHERE id = %s",

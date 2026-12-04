@@ -35,4 +35,9 @@ TOP_K = int(os.getenv("TOP_K") or 5)
 AGENT_MAX_LLM_CALLS = int(os.getenv("AGENT_MAX_LLM_CALLS") or 8)
 AGENT_MAX_IDENTICAL_CALLS = int(os.getenv("AGENT_MAX_IDENTICAL_CALLS") or 2)  # au-delà : boucle
 AGENT_TURN_TIMEOUT_S = float(os.getenv("AGENT_TURN_TIMEOUT_S") or 90)
+# Page contact publique (sans code d'accès) : limites par adresse, par conversation et par jour.
+CONTACT_RATE_LIMIT = os.getenv("CONTACT_RATE_LIMIT") or "5/minute;30/day"
+CONTACT_READ_LIMIT = os.getenv("CONTACT_READ_LIMIT") or "60/minute"
+CONTACT_MESSAGES_PER_CONVERSATION = int(os.getenv("CONTACT_MESSAGES_PER_CONVERSATION") or 20)  # par 24 h
+AGENT_DAILY_RUNS = int(os.getenv("AGENT_DAILY_RUNS") or 100)  # tous prospects réunis ; protège les quotas
 MIN_SIMILARITY = float(os.getenv("MIN_SIMILARITY") or 0.55)

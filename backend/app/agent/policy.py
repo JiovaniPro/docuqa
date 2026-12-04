@@ -120,6 +120,10 @@ def timings(text: str) -> set[str]:
 # ---------------------------------------------------------------- décision
 
 
+def is_complaint(messages: list[str]) -> bool:
+    return _any(COMPLAINT, normalize(" \n ".join(messages)))
+
+
 def evaluate(result: dict, current: list[str], every: list[str], mode: str, subjects: list[str],
              after_rejection: bool = False) -> Verdict:
     """current : messages du prospect auxquels on répond. every : tous ses messages."""

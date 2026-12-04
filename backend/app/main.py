@@ -7,14 +7,13 @@ from typing import Literal
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from psycopg.rows import dict_row
 from pydantic import BaseModel, ConfigDict, Field
-from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from app import chat, config, db, ingest, workspaces
-from app.agent import memory, profiles
+from app.access import collection_id, limiter, presented, query
+from app.agent import api, graph, memory, profiles
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -46,11 +45,6 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="DocuQA", lifespan=lifespan)
 
-# Limitation de débit par IP : elle protège le quota gratuit des LLM. request.client.host est la
-# vraie IP du visiteur en production, car uvicorn ne croit X-Forwarded-For que venant de Caddy.
-# key_style="endpoint" : la limite vaut pour la route, quelle que soit la collection.
-# ponytail: compteurs en mémoire, propres à un processus ; Redis si plusieurs workers.
-limiter = Limiter(key_func=get_remote_address, key_style="endpoint")
 app.state.limiter = limiter
 
 
@@ -61,17 +55,23 @@ def too_many_requests(request, exc):
     )
 
 
+CONTACT_MAX_BYTES = 16 * 1024  # un message de 2 000 caractères tient largement
+
+
 @app.middleware("http")
 async def require_access_code(request, call_next):
-    """Toutes les routes /api sauf /api/health exigent l'en-tête X-Access-Code."""
+    """Toutes les routes /api exigent X-Access-Code, sauf /api/health et la page contact (publique)."""
     path = request.url.path
-    if path.startswith("/api/") and path != "/api/health":
+    public_route = path == "/api/health" or path.startswith("/api/contact/")
+    if path.startswith("/api/") and not public_route:
         given = request.headers.get("x-access-code", "").encode("latin-1")
         # compare_digest : durée constante, pour ne pas laisser deviner le code caractère par caractère.
         if not config.ACCESS_CODE or not secrets.compare_digest(given, config.ACCESS_CODE.encode()):
             return JSONResponse({"detail": "Code d'accès invalide."}, status_code=401)
     # Refus avant lecture d'un corps manifestement trop gros (marge pour l'enveloppe multipart).
     length = request.headers.get("content-length", "")
+    if path.startswith("/api/contact/") and length.isdigit() and int(length) > CONTACT_MAX_BYTES:
+        return JSONResponse({"detail": "Message trop long."}, status_code=413)
     if length.isdigit() and int(length) > ingest.MAX_BYTES + 64 * 1024:
         return JSONResponse(
             {"detail": f"Fichier trop volumineux (max {config.MAX_UPLOAD_MB} Mo)."}, status_code=413
@@ -86,7 +86,7 @@ def enable_cors(application: FastAPI, origin: str) -> None:
             CORSMiddleware,
             allow_origins=[origin],
             allow_methods=["GET", "POST", "PUT", "DELETE"],
-            allow_headers=["Content-Type", "X-Access-Code", "X-Workspace-Token"],
+            allow_headers=["Content-Type", "X-Access-Code", "X-Workspace-Token", "X-Conversation-Token"],
         )
 
 
@@ -96,40 +96,9 @@ enable_cors(app, config.CORS_ORIGIN)
 
 @app.exception_handler(ingest.Rejected)
 @app.exception_handler(workspaces.Refused)
+@app.exception_handler(graph.DecisionRefused)
 def rejected(request, exc):
     return JSONResponse({"detail": str(exc)}, status_code=exc.status)
-
-
-def query(sql: str, params: tuple = ()) -> list[dict]:
-    with db.connect() as conn:
-        return conn.cursor(row_factory=dict_row).execute(sql, params).fetchall()
-
-
-READ_ONLY = "Les collections de démonstration sont en lecture seule."
-
-
-def presented(request: Request) -> list[str]:
-    return workspaces.hashes_from(request.headers.get(workspaces.TOKEN_HEADER, ""))
-
-
-def collection_id(slug: str, request: Request, write: bool = False) -> int:
-    """Contrôle d'accès de toutes les routes d'une collection.
-
-    Espace privé sans le bon jeton, expiré ou inexistant : toujours la même réponse 404. Un 403
-    confirmerait à un curieux que l'espace existe.
-    """
-    rows = query(
-        "SELECT id, is_demo, token_hash FROM collections"
-        " WHERE slug = %s AND (is_demo OR expires_at > now())",
-        (slug,),
-    )
-    if rows and rows[0]["is_demo"]:
-        if write:
-            raise HTTPException(403, READ_ONLY)
-        return rows[0]["id"]
-    if rows and workspaces.owns(rows[0]["token_hash"], presented(request)):
-        return rows[0]["id"]
-    raise HTTPException(404, "Collection inconnue.")
 
 
 @app.get("/api/health")
@@ -245,3 +214,6 @@ def chat_with_collection(request: Request, slug: str, body: ChatRequest):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},  # ni tampon ni compression
     )
+
+
+app.include_router(api.router)  # page contact et back-office de l'agent

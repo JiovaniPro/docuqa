@@ -61,5 +61,48 @@ def test_missing_fields_are_listed_in_a_fixed_order():
     assert q.missing({"nom": "Léa", "besoin": "pain", "quantite": 3, "lieu": None}) == [
         "email", "date_souhaitee", "lieu",
     ]
-    assert q.describe([]) == "aucun"
-    assert q.describe(["nom", "email"]) == "nom, adresse e-mail"
+
+
+# ------------------------------------------------------------ questions à poser
+
+
+@pytest.mark.parametrize(
+    "card, criteria",
+    [
+        ({}, {}),
+        ({"lieu": "Villeurbanne"}, {"zone_couverte": "oui"}),
+        ({"nom": "Léa", "email": "lea@exemple.fr", "besoin": "Vos horaires"}, {"produit_precis": "non"}),
+        ({"budget": "50 €"}, {"commande_entreprise": "oui", "occasion": "inconnu"}),
+    ],
+)
+def test_an_information_question_gets_no_mandatory_question(card, criteria):
+    assert q.questions(card, criteria) == []
+
+
+@pytest.mark.parametrize(
+    "card, criteria, expected",
+    [
+        ({}, {"produit_precis": "oui"}, ["email", "date_souhaitee", "quantite"]),
+        ({}, {"occasion": "oui"}, ["email", "date_souhaitee", "quantite"]),
+        ({}, {"nombre_personnes": 80}, ["email", "date_souhaitee", "quantite"]),
+        ({"quantite": 3}, {}, ["email", "date_souhaitee", "nom"]),
+        ({"date_souhaitee": "samedi"}, {}, ["email", "quantite", "nom"]),
+        ({"email": "a@b.fr", "date_souhaitee": "samedi", "quantite": 3}, {}, ["nom", "besoin", "lieu"]),
+        ({"email": "a@b.fr", "date_souhaitee": "samedi", "quantite": 3, "nom": "L", "besoin": "pain"}, {}, ["lieu"]),
+    ],
+)
+def test_a_commercial_request_gets_at_most_three_questions_in_a_fixed_order(card, criteria, expected):
+    assert q.questions(card, criteria) == expected
+
+
+def test_same_card_same_questions():
+    card, criteria = {"quantite": 3, "lieu": "Lyon"}, {"occasion": "oui"}
+    assert len({tuple(q.questions(dict(card), dict(criteria))) for _ in range(100)}) == 1
+
+
+def test_the_sentence_follows_the_tone():
+    assert q.sentence(["email"], "vous") == "Pour avancer sur votre demande, pourriez-vous nous indiquer votre adresse e-mail ?"
+    assert q.sentence(["nom", "lieu"], "tu") == (
+        "Pour avancer sur ta demande, pourrais-tu nous indiquer ton nom et le lieu de livraison ou de l'événement ?"
+    )
+    assert q.sentence([], "vous") == ""
