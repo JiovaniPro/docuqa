@@ -9,6 +9,8 @@ import sys
 import time
 import urllib.request
 
+from app import config
+
 URL = "http://localhost:8000/api/collections/{}/chat"
 
 
@@ -16,7 +18,7 @@ def ask(slug: str, question: str, history: list, raw: bool) -> str:
     request = urllib.request.Request(
         URL.format(slug),
         data=json.dumps({"question": question, "history": history}).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "X-Access-Code": config.ACCESS_CODE},
     )
     started, name, sources, answer, info = time.perf_counter(), "", [], "", ""
     with urllib.request.urlopen(request, timeout=180) as response:

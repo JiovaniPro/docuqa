@@ -1,4 +1,5 @@
 import logging
+import secrets
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -7,7 +8,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg.rows import dict_row
 from pydantic import BaseModel, ConfigDict, Field
 
-from app import chat, db, ingest
+from app import chat, config, db, ingest
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -19,6 +20,18 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="DocuQA", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def require_access_code(request, call_next):
+    """Toutes les routes /api sauf /api/health exigent l'en-tête X-Access-Code."""
+    path = request.url.path
+    if path.startswith("/api/") and path != "/api/health":
+        given = request.headers.get("x-access-code", "").encode("latin-1")
+        # compare_digest : durée constante, pour ne pas laisser deviner le code caractère par caractère.
+        if not config.ACCESS_CODE or not secrets.compare_digest(given, config.ACCESS_CODE.encode()):
+            return JSONResponse({"detail": "Code d'accès invalide."}, status_code=401)
+    return await call_next(request)
 
 
 @app.exception_handler(ingest.Rejected)
@@ -116,5 +129,5 @@ def chat_with_collection(slug: str, body: ChatRequest):
     return StreamingResponse(
         chat.stream(slug, body.question, [m.model_dump() for m in body.history]),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},  # pas de tampon proxy
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},  # ni tampon ni compression
     )

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from google.genai import errors
 from langchain_core.messages import AIMessage, AIMessageChunk
 
-from app import chat, llm, main, retrieval
+from app import chat, config, llm, main, retrieval
 
 HIT = retrieval.Hit(1, "CGV.pdf", 2, "Livraison : 5,90 euros.", 0.8, 1, 1, 0.03)
 
@@ -16,7 +16,9 @@ HIT = retrieval.Hit(1, "CGV.pdf", 2, "Livraison : 5,90 euros.", 0.8, 1, 1, 0.03)
 def client(monkeypatch):
     monkeypatch.setattr(main, "collection_id", lambda slug: 1)
     monkeypatch.setattr(llm, "_record", lambda *args, **kwargs: None)
-    return TestClient(main.app)  # sans `with` : pas de migration au démarrage
+    monkeypatch.setattr(config, "ACCESS_CODE", "code-de-test")
+    # sans `with` : pas de migration au démarrage
+    return TestClient(main.app, headers={"X-Access-Code": "code-de-test"})
 
 
 def found(monkeypatch, similarity):
@@ -55,7 +57,9 @@ def test_sources_then_tokens_then_done(client, monkeypatch):
     monkeypatch.setattr(llm, "stream_chat", lambda *a, **k: iter(["5,90 euros ", "[1]."]))
     events = post(client)
     assert [name for name, _ in events] == ["sources", "token", "token", "done"]
-    assert events[0][1][0] == {"n": 1, "document": "CGV.pdf", "page": 2, "excerpt": HIT.content}
+    assert events[0][1][0] == {
+        "n": 1, "document": "CGV.pdf", "page": 2, "excerpt": HIT.content, "content": HIT.content
+    }
 
 
 def test_follow_up_is_rewritten_with_last_six_messages(client, monkeypatch):
@@ -99,3 +103,14 @@ def test_stream_falls_back_to_second_provider(client, monkeypatch):
 
 def test_blank_question_is_rejected(client):
     assert client.post("/api/collections/x/chat", json={"question": "   "}).status_code == 422
+
+
+@pytest.mark.parametrize("code", ["", "mauvais"])
+def test_access_code_is_required(client, code):
+    response = client.get("/api/collections", headers={"X-Access-Code": code})
+    assert response.status_code == 401
+
+
+def test_empty_configured_code_rejects_everything(client, monkeypatch):
+    monkeypatch.setattr(config, "ACCESS_CODE", "")
+    assert client.get("/api/collections", headers={"X-Access-Code": ""}).status_code == 401

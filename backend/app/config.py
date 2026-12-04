@@ -1,6 +1,7 @@
 import os
 
 DATABASE_URL = os.environ["DATABASE_URL"]
+ACCESS_CODE = os.getenv("ACCESS_CODE", "")  # vide = tout est refusé
 
 # Valeurs vides tolérées au démarrage : l'API (et /api/health) tourne même sans clés.
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")

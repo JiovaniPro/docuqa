@@ -1,4 +1,4 @@
-# Dev local : db + backend (le frontend arrive en phase 6)
+# Dev local : db + backend + frontend (http://localhost:3000)
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -25,6 +25,13 @@ services:
     depends_on:
       db:
         condition: service_healthy
+
+  frontend:
+    build: ./frontend      # build de production ; après une modification du front : up -d --build
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
 
 volumes:
   pgdata:
