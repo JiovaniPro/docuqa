@@ -19,7 +19,7 @@ CODE = {"X-Access-Code": "code-de-test"}
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setattr(config, "ACCESS_CODE", "code-de-test")
-    monkeypatch.setattr(main, "collection_id", lambda slug: 1)
+    monkeypatch.setattr(main, "collection_id", lambda *a, **k: 1)
     monkeypatch.setattr(retrieval, "search", lambda slug, q: retrieval.Retrieval(0.0, []))
     monkeypatch.setattr(ingest, "register", lambda *a: 1)
     monkeypatch.setattr(ingest, "process", lambda *a: "ready")
@@ -61,11 +61,36 @@ def test_gemini_timeout_falls_back_to_groq(silent_server, monkeypatch):
 
     rows = []
     monkeypatch.setattr(llm, "_record", lambda op, provider, *a, error=None, **k: rows.append((provider, error is None)))
-    monkeypatch.setattr(llm, "MAX_ATTEMPTS", 1)
     monkeypatch.setattr(llm, "_gemini", lambda t: gemini)
     monkeypatch.setattr(llm, "_groq", lambda t: Up())
     assert "".join(llm.stream_chat("q", operation="answer")) == "secours"
-    assert rows == [("gemini", False), ("groq", True)]
+    # Un seul nouvel essai sur délai dépassé (et non trois), puis bascule.
+    assert rows == [("gemini", False), ("gemini", False), ("groq", True)]
+
+
+@pytest.mark.parametrize(
+    "failures, expected",
+    [
+        (["quota"] * 3, 3),
+        (["timeout"] * 3, 2),
+        (["quota", "timeout", "quota"], 3),
+        (["timeout", "quota", "timeout"], 3),
+    ],
+)
+def test_attempts_depend_on_the_kind_of_failure(failures, expected, monkeypatch):
+    class Quota(Exception):
+        status_code = 429
+
+    calls = []
+
+    def fail():
+        calls.append(1)
+        raise {"quota": Quota, "timeout": TimeoutError}[failures[len(calls) - 1]]()
+
+    monkeypatch.setattr(llm, "_record", lambda *a, **k: None)
+    with pytest.raises((Quota, TimeoutError)):
+        llm._call("answer", "gemini", "m", fail, base_wait=0)
+    assert len(calls) == expected
 
 
 def test_groq_and_embedding_timeouts_are_retryable(silent_server, monkeypatch):

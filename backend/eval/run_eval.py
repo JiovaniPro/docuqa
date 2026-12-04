@@ -159,7 +159,10 @@ def digest(*parts) -> str:
 
 def corpus_fingerprint() -> str:
     with db.connect() as conn:
-        rows = conn.execute("SELECT id, md5(content) FROM chunks ORDER BY id").fetchall()
+        rows = conn.execute(  # les seules démos : les espaces des visiteurs n'invalident pas le cache
+            "SELECT k.id, md5(k.content) FROM chunks k JOIN documents d ON d.id = k.document_id"
+            " JOIN collections c ON c.id = d.collection_id WHERE c.is_demo ORDER BY k.id"
+        ).fetchall()
     return digest(rows)
 
 

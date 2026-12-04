@@ -306,7 +306,8 @@ aléatoires. Notez le code d'accès dans un gestionnaire de mots de passe.
 ```bash
 nano .env
 ```
-Remplissez `DOMAIN`, `POSTGRES_PASSWORD`, `ACCESS_CODE`, `GOOGLE_API_KEY` et `GROQ_API_KEY`.
+Remplissez `DOMAIN`, `POSTGRES_PASSWORD`, `ACCESS_CODE`, `GOOGLE_API_KEY` et `GROQ_API_KEY`. Mettez
+aussi une valeur aléatoire (`openssl rand -hex 24`) dans `IP_HASH_SECRET`.
 Enregistrez avec `Ctrl+O`, `Entrée`, puis quittez avec `Ctrl+X`.
 
 ```bash
@@ -406,7 +407,8 @@ restaurez, vérifiez qu'il a disparu.
 ```powershell
 scp -i "$env:USERPROFILE\.ssh\docuqa_ed25519" "<UTILISATEUR>@<IP_VPS>:backups/docuqa-AAAAMMJJ-HHMMSS.sql.gz" "$env:USERPROFILE\Documents\"
 ```
-Une sauvegarde restée sur le serveur disparaît avec lui.
+Une sauvegarde restée sur le serveur disparaît avec lui. Elle contient aussi les espaces personnels des
+visiteurs : conservez-la en lieu sûr, et pas plus longtemps que nécessaire.
 
 ## 8. Mise à jour et diagnostic
 

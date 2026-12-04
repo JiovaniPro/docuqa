@@ -1,12 +1,14 @@
 "use client";
 
+import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Answer } from "@/components/Answer";
 import { Icon, Mark } from "@/components/Icons";
 import { Shell } from "@/components/Shell";
 import { readable, SourcePanel } from "@/components/SourcePanel";
-import { message, type Source, streamChat, type Turn } from "@/lib/api";
+import { type Collection, message, type Source, streamChat, type Turn } from "@/lib/api";
+import { useDocuments } from "@/lib/documents";
 
 const EXAMPLES: Record<string, string[]> = {
   "boulangerie-demo": [
@@ -122,7 +124,32 @@ function Reply({
   );
 }
 
-function Chat({ slug }: { slug: string }) {
+/** Espace personnel sans document prêt : on guide vers l'envoi. */
+function FirstDocument({ slug, processing }: { slug: string; processing: boolean }) {
+  return (
+    <section className="animate-rise py-8 text-center md:py-16">
+      <span className="card mx-auto grid size-20 place-items-center rounded-3xl shadow-lift">
+        <Mark className="w-12" />
+      </span>
+      <h2 className="mt-5 text-2xl font-bold md:text-3xl">
+        {processing ? "Tes documents sont en cours de traitement…" : "Envoie ton premier document pour commencer"}
+      </h2>
+      <p className="mx-auto mt-3 max-w-md text-slate-600">
+        Tu pourras ensuite poser tes questions : les réponses viendront uniquement de tes documents.
+      </p>
+      <Link href={`/c/${slug}/documents`} className="btn-primary mt-6">
+        <Icon name="upload" className="size-4" />
+        {processing ? "Suivre le traitement" : "Ajouter des documents"}
+      </Link>
+    </section>
+  );
+}
+
+function Chat({ collection }: { collection: Collection }) {
+  const slug = collection.slug;
+  const { docs } = useDocuments(slug, !collection.is_demo);
+  // Les démos ont toujours des documents ; un espace neuf n'en a pas.
+  const waiting = !collection.is_demo && !docs?.some((d) => d.status === "ready");
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const [draft, setDraft] = useState("");
   const [cited, setCited] = useState<Source | null>(null);
@@ -140,7 +167,7 @@ function Chat({ slug }: { slug: string }) {
 
   async function ask(text: string) {
     const question = text.trim();
-    if (!question || busy) return;
+    if (!question || busy || waiting) return;
     // Mémoire courte : les 6 derniers messages des échanges réussis.
     const history = exchanges
       .filter((e) => e.state === "done")
@@ -194,7 +221,10 @@ function Chat({ slug }: { slug: string }) {
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl space-y-8 px-4 py-6 md:px-8">
-          {exchanges.length === 0 && (
+          {waiting && docs && exchanges.length === 0 && (
+            <FirstDocument slug={slug} processing={docs.some((d) => d.status === "processing")} />
+          )}
+          {!waiting && exchanges.length === 0 && (
             <section className="animate-rise py-4 text-center md:py-12">
               <span className="card mx-auto grid size-20 place-items-center rounded-3xl shadow-lift">
                 <Mark className="w-12" />
@@ -279,7 +309,7 @@ function Chat({ slug }: { slug: string }) {
             placeholder="Posez votre question…"
             className="field-sizing-content max-h-40 min-h-11 min-w-0 flex-1 resize-none bg-transparent px-3 py-2.5 outline-none placeholder:text-slate-500"
           />
-          <button type="submit" aria-label="Envoyer" className="btn-primary size-11 px-0" disabled={busy || !draft.trim()}>
+          <button type="submit" aria-label="Envoyer" className="btn-primary size-11 px-0" disabled={busy || waiting || !draft.trim()}>
             <Icon name="send" />
           </button>
         </div>
@@ -295,8 +325,6 @@ function Chat({ slug }: { slug: string }) {
 export default function ChatPage() {
   const { slug } = useParams<{ slug: string }>();
   return (
-    <Shell slug={slug}>
-      <Chat key={slug} slug={slug} />
-    </Shell>
+    <Shell slug={slug}>{(collection) => <Chat key={slug} collection={collection} />}</Shell>
   );
 }

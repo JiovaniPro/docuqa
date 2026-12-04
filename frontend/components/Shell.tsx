@@ -4,10 +4,11 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { Brand, Icon, type IconName } from "@/components/Icons";
-import { setCode, useCode, useCollections } from "@/lib/api";
+import { type Collection, setCode, useCode, useCollections } from "@/lib/api";
+import { formatDate } from "@/lib/spaces";
 
 /** Cadre d'une collection : barre latérale (en-tête sur mobile). Renvoie à l'accueil sans code. */
-export function Shell({ slug, children }: { slug: string; children: React.ReactNode }) {
+export function Shell({ slug, children }: { slug: string; children: (collection: Collection) => React.ReactNode }) {
   const router = useRouter();
   const path = usePathname();
   const code = useCode();
@@ -40,6 +41,9 @@ export function Shell({ slug, children }: { slug: string; children: React.ReactN
           <h1 className="mt-1 text-sm leading-snug font-semibold break-words text-white md:text-base">
             {collection?.name ?? "DocuQA"}
           </h1>
+          {collection?.expires_at && (
+            <p className="mt-1 text-xs">Espace privé · expire le {formatDate(collection.expires_at)}</p>
+          )}
         </div>
         <button
           type="button"
@@ -65,7 +69,7 @@ export function Shell({ slug, children }: { slug: string; children: React.ReactN
       </header>
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         {collection ? (
-          children
+          children(collection)
         ) : (
           <div className="mx-auto w-full max-w-3xl p-4 md:p-10">
             {error ? (
@@ -77,7 +81,9 @@ export function Shell({ slug, children }: { slug: string; children: React.ReactN
               </div>
             ) : collections ? (
               <p role="alert" className="alert">
-                Cette collection n’existe pas.{" "}
+                {slug.startsWith("esp-")
+                  ? "Espace introuvable : lien incomplet, espace supprimé ou expiré."
+                  : "Cette collection n’existe pas."}{" "}
                 <Link href="/" className="font-semibold underline">
                   Choisir une collection
                 </Link>

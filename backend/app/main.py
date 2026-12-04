@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import secrets
 from contextlib import asynccontextmanager
@@ -12,9 +13,19 @@ from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from app import chat, config, db, ingest
+from app import chat, config, db, ingest, workspaces
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+
+
+async def cleanup_forever():
+    """Au démarrage puis à intervalle régulier : supprime les espaces expirés."""
+    while True:
+        try:
+            await asyncio.to_thread(workspaces.cleanup)
+        except Exception:
+            logging.exception("Nettoyage des espaces expirés impossible")
+        await asyncio.sleep(config.CLEANUP_INTERVAL_HOURS * 3600)
 
 
 @asynccontextmanager
@@ -23,7 +34,9 @@ async def lifespan(app: FastAPI):
     with db.connect() as conn:
         if count := db.fail_interrupted(conn):
             logging.warning("%d document(s) interrompu(s) passé(s) en erreur", count)
+    task = asyncio.create_task(cleanup_forever())
     yield
+    task.cancel()
 
 
 app = FastAPI(title="DocuQA", lifespan=lifespan)
@@ -68,7 +81,7 @@ def enable_cors(application: FastAPI, origin: str) -> None:
             CORSMiddleware,
             allow_origins=[origin],
             allow_methods=["GET", "POST", "DELETE"],
-            allow_headers=["Content-Type", "X-Access-Code"],
+            allow_headers=["Content-Type", "X-Access-Code", "X-Workspace-Token"],
         )
 
 
@@ -77,7 +90,8 @@ enable_cors(app, config.CORS_ORIGIN)
 
 
 @app.exception_handler(ingest.Rejected)
-def rejected(request, exc: ingest.Rejected):
+@app.exception_handler(workspaces.Refused)
+def rejected(request, exc):
     return JSONResponse({"detail": str(exc)}, status_code=exc.status)
 
 
@@ -86,11 +100,31 @@ def query(sql: str, params: tuple = ()) -> list[dict]:
         return conn.cursor(row_factory=dict_row).execute(sql, params).fetchall()
 
 
-def collection_id(slug: str) -> int:
-    rows = query("SELECT id FROM collections WHERE slug = %s", (slug,))
-    if not rows:
-        raise HTTPException(404, "Collection inconnue.")
-    return rows[0]["id"]
+READ_ONLY = "Les collections de démonstration sont en lecture seule."
+
+
+def presented(request: Request) -> list[str]:
+    return workspaces.hashes_from(request.headers.get(workspaces.TOKEN_HEADER, ""))
+
+
+def collection_id(slug: str, request: Request, write: bool = False) -> int:
+    """Contrôle d'accès de toutes les routes d'une collection.
+
+    Espace privé sans le bon jeton, expiré ou inexistant : toujours la même réponse 404. Un 403
+    confirmerait à un curieux que l'espace existe.
+    """
+    rows = query(
+        "SELECT id, is_demo, token_hash FROM collections"
+        " WHERE slug = %s AND (is_demo OR expires_at > now())",
+        (slug,),
+    )
+    if rows and rows[0]["is_demo"]:
+        if write:
+            raise HTTPException(403, READ_ONLY)
+        return rows[0]["id"]
+    if rows and workspaces.owns(rows[0]["token_hash"], presented(request)):
+        return rows[0]["id"]
+    raise HTTPException(404, "Collection inconnue.")
 
 
 @app.get("/api/health")
@@ -104,41 +138,51 @@ def health():
     return {"status": "ok", "db": "ok"}
 
 
-class NewCollection(BaseModel):
-    slug: str = Field(pattern=r"^[a-z0-9-]{1,60}$")
-    name: str = Field(min_length=1, max_length=120)
+def public(row: dict) -> dict:
+    limit = None if row["is_demo"] else config.WORKSPACE_MAX_DOCUMENTS
+    return {**row, "max_documents": limit}
+
+
+@app.get("/api/limits")
+def limits():
+    return {"ttl_days": config.WORKSPACE_TTL_DAYS, "max_documents": config.WORKSPACE_MAX_DOCUMENTS}
 
 
 @app.get("/api/collections")
-def list_collections():
-    return query("SELECT slug, name, created_at FROM collections ORDER BY name")
+def list_collections(request: Request):
+    return [public(row) for row in workspaces.visible(presented(request))]
 
 
-@app.post("/api/collections", status_code=201)
-def create_collection(body: NewCollection):
-    rows = query(
-        "INSERT INTO collections (slug, name) VALUES (%s, %s)"
-        " ON CONFLICT (slug) DO NOTHING RETURNING slug, name, created_at",
-        (body.slug, body.name),
-    )
-    if not rows:
-        raise HTTPException(409, "Ce slug est déjà utilisé.")
-    return rows[0]
+class NewWorkspace(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=60)
+    accept_terms: Literal[True]  # l'avertissement de confidentialité est obligatoire
+
+
+@app.post("/api/workspaces", status_code=201)
+def create_workspace(request: Request, body: NewWorkspace):
+    return public(workspaces.create(body.name, get_remote_address(request)))
+
+
+@app.delete("/api/workspaces/{slug}", status_code=204)
+def delete_workspace(slug: str, request: Request):
+    workspaces.delete(collection_id(slug, request, write=True))
 
 
 @app.get("/api/collections/{slug}/documents")
-def list_documents(slug: str):
+def list_documents(slug: str, request: Request):
     return query(
         "SELECT id, filename, status, error, pages, created_at FROM documents"
         " WHERE collection_id = %s ORDER BY id",
-        (collection_id(slug),),
+        (collection_id(slug, request),),
     )
 
 
 @app.post("/api/collections/{slug}/documents", status_code=202)
 @limiter.limit(lambda: config.UPLOAD_RATE_LIMIT)
 def upload_document(request: Request, slug: str, file: UploadFile, background: BackgroundTasks):
-    cid = collection_id(slug)
+    cid = collection_id(slug, request, write=True)
     filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]  # jamais de chemin
     data = file.file.read(ingest.MAX_BYTES + 1)  # +1 octet suffit à détecter le dépassement
     document_id = ingest.register(cid, filename, data)
@@ -148,10 +192,20 @@ def upload_document(request: Request, slug: str, file: UploadFile, background: B
 
 
 @app.delete("/api/documents/{document_id}", status_code=204)
-def delete_document(document_id: int):
+def delete_document(document_id: int, request: Request):
+    unknown = HTTPException(404, "Document inconnu.")
+    rows = query(
+        "SELECT c.slug FROM documents d JOIN collections c ON c.id = d.collection_id WHERE d.id = %s",
+        (document_id,),
+    )
+    if not rows:
+        raise unknown
+    try:
+        collection_id(rows[0]["slug"], request, write=True)
+    except HTTPException as exc:
+        raise unknown if exc.status_code == 404 else exc
     # Les chunks partent avec le document (ON DELETE CASCADE).
-    if not query("DELETE FROM documents WHERE id = %s RETURNING id", (document_id,)):
-        raise HTTPException(404, "Document inconnu.")
+    query("DELETE FROM documents WHERE id = %s RETURNING id", (document_id,))
 
 
 class Message(BaseModel):
@@ -169,7 +223,7 @@ class ChatRequest(BaseModel):
 @app.post("/api/collections/{slug}/chat")
 @limiter.limit(lambda: config.CHAT_RATE_LIMIT)
 def chat_with_collection(request: Request, slug: str, body: ChatRequest):
-    collection_id(slug)  # 404 avant d'ouvrir le flux
+    collection_id(slug, request)  # 404 avant d'ouvrir le flux
     return StreamingResponse(
         chat.stream(slug, body.question, [m.model_dump() for m in body.history]),
         media_type="text/event-stream",

@@ -1,9 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { CreateSpace } from "@/components/CreateSpace";
 import { Brand, Icon, type IconName } from "@/components/Icons";
-import { api, ApiError, message, setCode, useCode, useCollections } from "@/lib/api";
+import { api, ApiError, type Collection, message, setCode, useCode, useCollections } from "@/lib/api";
+import { formatDate } from "@/lib/spaces";
 
 const PROMISES: { icon: IconName; title: string; text: string }[] = [
   { icon: "quote", title: "Chaque réponse est sourcée", text: "Document, page et passage exact, en un clic." },
@@ -15,6 +18,7 @@ function CodeForm() {
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const router = useRouter();
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -25,7 +29,10 @@ function CodeForm() {
       // Un en-tête HTTP n'accepte que l'ASCII : tout autre caractère est forcément un code faux.
       if (!/^[\x20-\x7e]+$/.test(code)) throw new ApiError("Code d'accès invalide.", 401);
       await api("/collections", {}, code);
+      const next = sessionStorage.getItem("docuqa-next"); // arrivée par un lien privé
+      sessionStorage.removeItem("docuqa-next");
       setCode(code);
+      if (next) router.push(next);
     } catch (e) {
       setError(message(e));
       setBusy(false);
@@ -70,17 +77,34 @@ function CodeForm() {
   );
 }
 
+function Cards({ collections }: { collections: Collection[] }) {
+  return (
+    <ul className="space-y-3">
+      {collections.map((c) => (
+        <li key={c.slug}>
+          <Link href={`/c/${c.slug}`} className="card-link group flex items-center gap-4 p-4">
+            <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-700">
+              <Icon name={c.is_demo ? "store" : "file"} className="size-6" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-semibold break-words text-slate-900">{c.name}</span>
+              {c.expires_at && <span className="block text-xs text-slate-600">Expire le {formatDate(c.expires_at)}</span>}
+            </span>
+            <Icon name="arrow" className="size-5 text-brand-600 transition-transform group-hover:translate-x-1" />
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function CollectionList({ code }: { code: string }) {
   const { collections, error, retry } = useCollections(code);
+  const demos = collections?.filter((c) => c.is_demo) ?? [];
+  const mine = collections?.filter((c) => !c.is_demo) ?? [];
 
   return (
-    <section aria-labelledby="choose" className="animate-rise space-y-5">
-      <div>
-        <h2 id="choose" className="text-2xl font-bold">
-          Choisissez une collection
-        </h2>
-        <p className="mt-2 text-slate-600">Chaque collection est une base documentaire indépendante.</p>
-      </div>
+    <div className="animate-rise space-y-8">
       {error ? (
         <div role="alert" className="alert">
           {error}{" "}
@@ -95,28 +119,42 @@ function CollectionList({ code }: { code: string }) {
             <div key={i} className="card h-20 animate-pulse bg-slate-100" />
           ))}
         </div>
-      ) : collections.length === 0 ? (
-        <p className="card p-6 text-sm text-slate-600">Aucune collection pour le moment.</p>
       ) : (
-        <ul className="space-y-3">
-          {collections.map((c) => (
-            <li key={c.slug}>
-              <Link href={`/c/${c.slug}`} className="card-link group flex items-center gap-4 p-4">
-                <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-700">
-                  <Icon name="store" className="size-6" />
-                </span>
-                <span className="min-w-0 flex-1 font-semibold break-words text-slate-900">{c.name}</span>
-                <Icon name="arrow" className="size-5 text-brand-600 transition-transform group-hover:translate-x-1" />
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <>
+          <section aria-labelledby="mine" className="space-y-3">
+            <div>
+              <h2 id="mine" className="text-2xl font-bold">
+                Mes espaces
+              </h2>
+              <p className="mt-1 text-slate-600">
+                {mine.length
+                  ? "Visibles uniquement avec ton lien privé."
+                  : "Essaie avec tes propres documents, dans un espace privé et temporaire."}
+              </p>
+            </div>
+            {mine.length > 0 && <Cards collections={mine} />}
+            <CreateSpace />
+          </section>
+          <section aria-labelledby="demos" className="space-y-3">
+            <div>
+              <h2 id="demos" className="text-lg font-bold">
+                Démonstrations
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">Entreprises fictives, en lecture seule.</p>
+            </div>
+            {demos.length ? (
+              <Cards collections={demos} />
+            ) : (
+              <p className="card p-6 text-sm text-slate-600">Aucune collection de démonstration pour le moment.</p>
+            )}
+          </section>
+        </>
       )}
       <button type="button" className="btn-secondary" onClick={() => setCode("")}>
         <Icon name="logout" className="size-4" />
         Se déconnecter
       </button>
-    </section>
+    </div>
   );
 }
 

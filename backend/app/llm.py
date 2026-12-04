@@ -1,6 +1,7 @@
 """Couche LLM : chat Gemini (secours Groq), embeddings Gemini, retries et journal llm_calls."""
 
 import logging
+import threading
 import time
 from functools import lru_cache
 
@@ -9,13 +10,14 @@ from google.genai.types import HttpOptions
 from langchain_core.messages import AIMessageChunk
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 from langchain_groq import ChatGroq
-from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
+from tenacity import Retrying, retry_if_exception, wait_exponential
 
 from app import config, db
 
 log = logging.getLogger(__name__)
 
-MAX_ATTEMPTS = 3  # par fournisseur
+MAX_ATTEMPTS = 3  # par fournisseur, sur 429 et 5xx
+TIMEOUT_ATTEMPTS = 2  # un délai dépassé coûte cher à l'utilisateur : un seul nouvel essai
 EMBED_BATCH = 50
 
 
@@ -65,12 +67,20 @@ def _embedder() -> GoogleGenerativeAIEmbeddings:
     return embedder
 
 
-def is_retryable(exc: BaseException | None) -> bool:
-    """429 (quota), 5xx ou délai dépassé. LangChain enveloppe les erreurs : on remonte les causes."""
+def is_timeout(exc: BaseException | None) -> bool:
+    # Par le nom : httpx, httpx2 et groq ont chacun leurs classes (ReadTimeout, APITimeoutError...).
     while exc is not None:
-        # Par le nom : httpx, httpx2 et groq ont chacun leurs classes (ReadTimeout, APITimeoutError...).
         if type(exc).__name__.endswith(("Timeout", "TimeoutError", "TimeoutException")):
             return True
+        exc = exc.__cause__
+    return False
+
+
+def is_retryable(exc: BaseException | None) -> bool:
+    """429 (quota), 5xx ou délai dépassé. LangChain enveloppe les erreurs : on remonte les causes."""
+    if is_timeout(exc):
+        return True
+    while exc is not None:
         for attr in ("status_code", "code"):
             status = getattr(exc, attr, None)
             if isinstance(status, int):
@@ -112,8 +122,15 @@ def _record(operation, provider, model, started, result=None, error=None) -> Non
 def _call(operation, provider, model, fn, attempts=None, base_wait=1, log_success=True):
     """Exécute fn avec backoff sur 429/5xx/délai dépassé. Chaque tentative = une ligne dans llm_calls."""
     # Backoff exponentiel : on attend 1 s puis 2 s... pour laisser le quota ou le serveur se rétablir.
+    limit, timeouts = attempts or MAX_ATTEMPTS, 0
+
+    def stop(state) -> bool:
+        nonlocal timeouts
+        timeouts += is_timeout(state.outcome.exception())
+        return state.attempt_number >= limit or timeouts >= TIMEOUT_ATTEMPTS
+
     retrying = Retrying(
-        stop=stop_after_attempt(attempts or MAX_ATTEMPTS),
+        stop=stop,
         wait=wait_exponential(multiplier=base_wait, max=60),
         retry=retry_if_exception(is_retryable),
         reraise=True,
@@ -147,7 +164,7 @@ def _with_fallback(run, fallback=True):
             raise
         if not fallback:
             raise _unavailable() from exc
-        log.warning("Gemini indisponible après %d essais, bascule vers Groq", MAX_ATTEMPTS)
+        log.warning("Gemini indisponible (%s), bascule vers Groq", type(exc).__name__)
 
     # Fallback : un second fournisseur indépendant prend le relais, avec son propre quota.
     try:
@@ -223,14 +240,16 @@ def _embed(operation: str, fn, **retry):
 
 
 _next_batch_at = 0.0
+_pace = threading.Lock()  # plusieurs ingestions en parallèle partagent le même rythme
 
 
 def _throttle(count: int) -> None:
     """Espace les lots pour rester sous le quota gratuit par minute."""
     # ponytail: limite propre à un processus ; compteur partagé si plusieurs workers.
     global _next_batch_at
-    time.sleep(max(0.0, _next_batch_at - time.monotonic()))
-    _next_batch_at = time.monotonic() + count * 60 / config.EMBED_TEXTS_PER_MIN
+    with _pace:
+        time.sleep(max(0.0, _next_batch_at - time.monotonic()))
+        _next_batch_at = time.monotonic() + count * 60 / config.EMBED_TEXTS_PER_MIN
 
 
 def embed_docs(texts: list[str]) -> list[list[float]]:

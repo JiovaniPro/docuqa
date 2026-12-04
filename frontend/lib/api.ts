@@ -1,6 +1,13 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { spaceTokens, useSpaces } from "@/lib/spaces";
 
-export type Collection = { slug: string; name: string };
+export type Collection = {
+  slug: string;
+  name: string;
+  is_demo: boolean;
+  expires_at: string | null;
+  max_documents: number | null;
+};
 export type Doc = {
   id: number;
   filename: string;
@@ -47,6 +54,9 @@ export function useCode(): string | undefined {
 export async function api(path: string, init: RequestInit = {}, code?: string): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set("X-Access-Code", code ?? sessionStorage.getItem(KEY) ?? "");
+  // Les jetons des espaces connus de ce navigateur : le serveur n'ouvre que ceux qui correspondent.
+  const tokens = spaceTokens();
+  if (tokens) headers.set("X-Workspace-Token", tokens);
   let response: Response;
   try {
     response = await fetch(`/api${path}`, { ...init, headers });
@@ -73,6 +83,7 @@ export function useCollections(code: string | undefined) {
   const [collections, setCollections] = useState<Collection[]>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const spaces = useSpaces();
   useEffect(() => {
     if (!code) return;
     api("/collections")
@@ -82,7 +93,7 @@ export function useCollections(code: string | undefined) {
         setError("");
       })
       .catch((e) => setError(message(e)));
-  }, [code, attempt]);
+  }, [code, attempt, spaces]);
   return { collections, error, retry: () => setAttempt((n) => n + 1) };
 }
 

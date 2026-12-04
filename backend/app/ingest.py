@@ -11,7 +11,7 @@ import docx2txt
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pypdf import PdfReader
 
-from app import config, db, llm
+from app import config, db, llm, workspaces
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +68,13 @@ def register(collection_id: int, filename: str, data: bytes) -> int:
     # Hash SHA-256 : empreinte du contenu. Même fichier = même empreinte, même sous un autre nom.
     sha256 = hashlib.sha256(data).hexdigest()
     with db.connect() as conn:
+        # FOR UPDATE : deux envois simultanés dans le même espace ne peuvent pas dépasser la limite.
+        space = conn.execute(
+            "SELECT is_demo FROM collections WHERE id = %s FOR UPDATE", (collection_id,)
+        ).fetchone()
+        private = space is not None and not space[0]
+        if private and workspaces.used_today(conn) >= config.DAILY_CHUNK_BUDGET:
+            raise Rejected(workspaces.DAILY_LIMIT, 429)
         # Un essai précédent en erreur ne doit pas bloquer un nouvel envoi.
         conn.execute(
             "DELETE FROM documents WHERE collection_id = %s AND sha256 = %s AND status = 'error'",
@@ -78,8 +85,17 @@ def register(collection_id: int, filename: str, data: bytes) -> int:
             " ON CONFLICT (collection_id, sha256) DO NOTHING RETURNING id",
             (collection_id, filename, sha256),
         ).fetchone()
-    if row is None:
-        raise Rejected("Ce fichier existe déjà dans cette collection.", 409)
+        if row is None:
+            raise Rejected("Ce fichier existe déjà dans cette collection.", 409)
+        count = conn.execute(
+            "SELECT count(*) FROM documents WHERE collection_id = %s AND status <> 'error'",
+            (collection_id,),
+        ).fetchone()[0]
+        if private and count > config.WORKSPACE_MAX_DOCUMENTS:
+            # L'exception annule la transaction : la ligne insérée disparaît.
+            raise Rejected(
+                f"Limite atteinte : {config.WORKSPACE_MAX_DOCUMENTS} documents par espace.", 409
+            )
     return row[0]
 
 
@@ -125,6 +141,8 @@ def process(document_id: int, filename: str, data: bytes) -> str:
         chunks = chunk_pages(pages)
         if not chunks:
             raise Rejected("Aucun texte extrait (PDF scanné ou document vide ?).")
+        with db.connect() as conn:
+            workspaces.reserve_chunks(conn, document_id, len(chunks))
         vectors = llm.embed_docs([content for _, _, content in chunks])
         # Une seule transaction : les chunks et le statut "ready" arrivent ensemble, ou pas du tout.
         with db.connect() as conn:
@@ -143,7 +161,7 @@ def process(document_id: int, filename: str, data: bytes) -> str:
         log.info("Document %s prêt : %d pages, %d chunks", document_id, len(pages), len(chunks))
         return "ready"
     except Exception as exc:
-        if isinstance(exc, (Rejected, llm.LLMUnavailable)):
+        if isinstance(exc, (Rejected, llm.LLMUnavailable, workspaces.Refused)):
             message = str(exc)
         else:
             message = "Erreur interne pendant le traitement."

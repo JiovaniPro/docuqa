@@ -14,11 +14,21 @@ EMBEDDING_DIM = int(os.getenv("EMBEDDING_DIM") or 768)  # doit rester égal à v
 EMBED_TEXTS_PER_MIN = int(os.getenv("EMBED_TEXTS_PER_MIN") or 80)
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB") or 10)
 # Délai maximal d'un appel LLM. L'API Gemini refuse une échéance inférieure à 10 s.
-LLM_TIMEOUT_S = max(10.0, float(os.getenv("LLM_TIMEOUT_S") or 20))
+LLM_TIMEOUT_S = max(10.0, float(os.getenv("LLM_TIMEOUT_S") or 15))
 # Limites par adresse IP (syntaxe slowapi, plusieurs limites séparées par ";").
 CHAT_RATE_LIMIT = os.getenv("CHAT_RATE_LIMIT") or "10/minute;100/day"
 UPLOAD_RATE_LIMIT = os.getenv("UPLOAD_RATE_LIMIT") or "20/day"
 # Origine autorisée à appeler l'API depuis un navigateur (ex. https://exemple.org). Vide = aucune.
 CORS_ORIGIN = os.getenv("CORS_ORIGIN", "").rstrip("/")
+# Espaces personnels
+WORKSPACE_TTL_DAYS = int(os.getenv("WORKSPACE_TTL_DAYS") or 7)
+WORKSPACE_CREATIONS_PER_IP = int(os.getenv("WORKSPACE_CREATIONS_PER_IP") or 3)  # par 24 h
+WORKSPACE_MAX_DOCUMENTS = int(os.getenv("WORKSPACE_MAX_DOCUMENTS") or 10)
+# Passages (~1000 caractères chacun) : par espace, puis pour tous les espaces réunis sur un jour.
+WORKSPACE_MAX_CHUNKS = int(os.getenv("WORKSPACE_MAX_CHUNKS") or 200)
+DAILY_CHUNK_BUDGET = int(os.getenv("DAILY_CHUNK_BUDGET") or 600)
+MAX_ACTIVE_WORKSPACES = int(os.getenv("MAX_ACTIVE_WORKSPACES") or 50)
+CLEANUP_INTERVAL_HOURS = float(os.getenv("CLEANUP_INTERVAL_HOURS") or 24)
+IP_HASH_SECRET = os.getenv("IP_HASH_SECRET", "")  # vide : le code d'accès sert de secret
 TOP_K = int(os.getenv("TOP_K") or 5)
 MIN_SIMILARITY = float(os.getenv("MIN_SIMILARITY") or 0.55)

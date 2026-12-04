@@ -1,13 +1,17 @@
 "use client";
 
+import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon, type IconName } from "@/components/Icons";
+import { PrivacyWarning } from "@/components/Privacy";
 import { Shell } from "@/components/Shell";
-import { api, type Doc, message } from "@/lib/api";
+import { SpaceCard } from "@/components/SpaceCard";
+import { api, type Collection, type Doc, message } from "@/lib/api";
+import { useDocuments } from "@/lib/documents";
+import { acceptWarning, useSpaces } from "@/lib/spaces";
 
 const MAX_MB = 10;
-const POLL_MS = 2000;
 const STATUS: Record<Doc["status"], { label: string; style: string; icon: IconName | null }> = {
   processing: { label: "En cours", style: "bg-amber-50 text-amber-900 ring-amber-200", icon: null },
   ready: { label: "Prêt", style: "bg-emerald-50 text-emerald-900 ring-emerald-200", icon: "check" },
@@ -32,38 +36,16 @@ function FileBadge({ name }: { name: string }) {
   );
 }
 
-function Documents({ slug }: { slug: string }) {
-  const [docs, setDocs] = useState<Doc[]>();
-  const [loadError, setLoadError] = useState("");
+function Documents({ collection }: { collection: Collection }) {
+  const slug = collection.slug;
+  const editable = !collection.is_demo;
+  const space = useSpaces().find((s) => s.id === slug);
+  const accepted = space?.accepted ?? false;
+  const { docs, loadError, refresh, base } = useDocuments(slug, true);
   const [problems, setProblems] = useState<string[]>([]);
   const [sending, setSending] = useState("");
   const [dragging, setDragging] = useState(false);
   const [confirming, setConfirming] = useState<number | null>(null);
-  const base = `/collections/${encodeURIComponent(slug)}/documents`;
-
-  const refresh = useCallback(
-    () =>
-      api(base)
-        .then((r) => r.json())
-        .then((list: Doc[]) => {
-          setDocs(list);
-          setLoadError("");
-        })
-        .catch((e) => setLoadError(message(e))),
-    [base],
-  );
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  // Tant qu'un document est en cours de traitement, on redemande son statut.
-  const processing = docs?.some((d) => d.status === "processing");
-  useEffect(() => {
-    if (!processing) return;
-    const timer = setInterval(refresh, POLL_MS);
-    return () => clearInterval(timer);
-  }, [processing, refresh]);
 
   // Un fichier lâché à côté de la zone ne doit pas remplacer la page.
   useEffect(() => {
@@ -78,6 +60,10 @@ function Documents({ slug }: { slug: string }) {
 
   async function upload(files: File[]) {
     if (sending || !files.length) return;
+    if (!accepted) {
+      setProblems(["Coche d’abord la case de l’avertissement pour envoyer un document."]);
+      return;
+    }
     setProblems([]);
     for (const file of files) {
       setSending(file.name);
@@ -123,6 +109,20 @@ function Documents({ slug }: { slug: string }) {
           <p className="mt-1 text-slate-600">L’assistant ne répond qu’à partir des documents prêts.</p>
         </div>
 
+        {!editable && (
+          <p className="card flex flex-wrap items-center gap-3 p-4 text-sm">
+            <Icon name="shield" className="size-5 text-brand-700" />
+            <span className="min-w-0 flex-1">Collection de démonstration, en lecture seule.</span>
+            <Link href="/" className="font-semibold text-brand-700 underline">
+              Créer mon espace
+            </Link>
+          </p>
+        )}
+        {space && editable && <SpaceCard collection={collection} space={space} />}
+        {space && editable && (
+          <PrivacyWarning accepted={accepted} onChange={accepted ? undefined : () => acceptWarning(slug)} />
+        )}
+
         <dl className="grid grid-cols-3 gap-3">
           {stats.map((stat) => (
             <div key={stat.label} className="card flex flex-col-reverse justify-end p-3 md:p-4">
@@ -132,38 +132,40 @@ function Documents({ slug }: { slug: string }) {
           ))}
         </dl>
 
-        <label
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragging(false);
-            void upload([...e.dataTransfer.files]);
-          }}
-          className={`flex cursor-pointer flex-col items-center rounded-2xl border-2 border-dashed p-8 text-center transition-colors duration-200 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-brand-600 ${dragging ? "border-brand-600 bg-brand-50" : "border-slate-300 bg-white hover:border-brand-600 hover:bg-brand-50/50"}`}
-        >
-          <span className="mb-3 grid size-14 place-items-center rounded-2xl bg-brand-50 text-brand-700">
-            <Icon name="upload" className="size-7" />
-          </span>
-          <span className="block font-semibold text-slate-900">Glissez vos fichiers ici, ou cliquez pour les choisir</span>
-          <span className="mt-1 block text-sm text-slate-600">
-            PDF, DOCX, MD ou TXT — {MAX_MB} Mo maximum par fichier
-          </span>
-          <input
-            type="file"
-            multiple
-            accept=".pdf,.docx,.md,.txt"
-            disabled={!!sending}
-            className="sr-only"
-            onChange={(e) => {
-              void upload([...(e.target.files ?? [])]);
-              e.target.value = "";
+        {editable && (
+          <label
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
             }}
-          />
-        </label>
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              void upload([...e.dataTransfer.files]);
+            }}
+            className={`flex cursor-pointer flex-col items-center has-disabled:cursor-not-allowed has-disabled:opacity-60 rounded-2xl border-2 border-dashed p-8 text-center transition-colors duration-200 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-brand-600 ${dragging ? "border-brand-600 bg-brand-50" : "border-slate-300 bg-white hover:border-brand-600 hover:bg-brand-50/50"}`}
+          >
+            <span className="mb-3 grid size-14 place-items-center rounded-2xl bg-brand-50 text-brand-700">
+              <Icon name="upload" className="size-7" />
+            </span>
+            <span className="block font-semibold text-slate-900">Glissez vos fichiers ici, ou cliquez pour les choisir</span>
+            <span className="mt-1 block text-sm text-slate-600">
+              PDF, DOCX, MD ou TXT — {MAX_MB} Mo maximum par fichier
+            </span>
+            <input
+              type="file"
+              multiple
+              accept=".pdf,.docx,.md,.txt"
+              disabled={!!sending || !accepted}
+              className="sr-only"
+              onChange={(e) => {
+                void upload([...(e.target.files ?? [])]);
+                e.target.value = "";
+              }}
+            />
+          </label>
+        )}
 
         <p role="status" className="animate-pulse text-sm font-medium break-all text-brand-700 empty:hidden">
           {sending && `Envoi de ${sending}…`}
@@ -182,7 +184,7 @@ function Documents({ slug }: { slug: string }) {
 
         <section aria-labelledby="list-title" className="space-y-3">
           <h3 id="list-title" className="text-lg font-bold">
-            Documents {docs && `(${docs.length})`}
+            Documents {docs && `(${docs.length}${collection.max_documents ? ` sur ${collection.max_documents}` : ""})`}
           </h3>
           {loadError && (
             <div role="alert" className="alert">
@@ -203,7 +205,7 @@ function Documents({ slug }: { slug: string }) {
             )
           ) : docs.length === 0 ? (
             <p className="card p-10 text-center text-sm text-slate-600">
-              Aucun document. Ajoutez-en un pour pouvoir poser des questions.
+              {editable ? "Envoie ton premier document pour commencer." : "Aucun document."}
             </p>
           ) : (
             <ul className="card divide-y divide-slate-100 overflow-hidden">
@@ -227,7 +229,7 @@ function Documents({ slug }: { slug: string }) {
                         {doc.pages ? `${doc.pages} page${doc.pages > 1 ? "s" : ""}` : null}
                       </p>
                     </div>
-                    {confirming !== doc.id && (
+                    {editable && confirming !== doc.id && (
                       <button
                         type="button"
                         className="btn size-11 px-0 text-slate-600 hover:bg-red-50 hover:text-red-700"
@@ -268,8 +270,6 @@ function Documents({ slug }: { slug: string }) {
 export default function DocumentsPage() {
   const { slug } = useParams<{ slug: string }>();
   return (
-    <Shell slug={slug}>
-      <Documents key={slug} slug={slug} />
-    </Shell>
+    <Shell slug={slug}>{(collection) => <Documents key={slug} collection={collection} />}</Shell>
   );
 }

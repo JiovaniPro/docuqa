@@ -14,7 +14,7 @@ HIT = retrieval.Hit(1, "CGV.pdf", 2, "Livraison : 5,90 euros.", 0.8, 1, 1, 0.03)
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setattr(main, "collection_id", lambda slug: 1)
+    monkeypatch.setattr(main, "collection_id", lambda *a, **k: 1)
     monkeypatch.setattr(llm, "_record", lambda *args, **kwargs: None)
     monkeypatch.setattr(config, "ACCESS_CODE", "code-de-test")
     main.limiter.reset()

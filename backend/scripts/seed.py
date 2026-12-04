@@ -19,7 +19,7 @@ DEMO_DIR = Path(__file__).resolve().parents[2] / "demo-docs"  # /demo-docs dans 
 def collection_id(slug: str, name: str) -> int:
     with db.connect() as conn:
         conn.execute(
-            "INSERT INTO collections (slug, name) VALUES (%s, %s) ON CONFLICT (slug) DO NOTHING",
+            "INSERT INTO collections (slug, name, is_demo) VALUES (%s, %s, true) ON CONFLICT (slug) DO NOTHING",
             (slug, name),
         )
         return conn.execute("SELECT id FROM collections WHERE slug = %s", (slug,)).fetchone()[0]
