@@ -31,4 +31,8 @@ MAX_ACTIVE_WORKSPACES = int(os.getenv("MAX_ACTIVE_WORKSPACES") or 50)
 CLEANUP_INTERVAL_HOURS = float(os.getenv("CLEANUP_INTERVAL_HOURS") or 24)
 IP_HASH_SECRET = os.getenv("IP_HASH_SECRET", "")  # vide : le code d'accès sert de secret
 TOP_K = int(os.getenv("TOP_K") or 5)
+# Agent commercial : garde-fous d'un tour.
+AGENT_MAX_LLM_CALLS = int(os.getenv("AGENT_MAX_LLM_CALLS") or 8)
+AGENT_MAX_IDENTICAL_CALLS = int(os.getenv("AGENT_MAX_IDENTICAL_CALLS") or 2)  # au-delà : boucle
+AGENT_TURN_TIMEOUT_S = float(os.getenv("AGENT_TURN_TIMEOUT_S") or 90)
 MIN_SIMILARITY = float(os.getenv("MIN_SIMILARITY") or 0.55)

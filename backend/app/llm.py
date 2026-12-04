@@ -1,9 +1,12 @@
 """Couche LLM : chat Gemini (secours Groq), embeddings Gemini, retries et journal llm_calls."""
 
+import contextlib
 import logging
+import re
 import socket
 import threading
 import time
+from contextvars import ContextVar
 from functools import lru_cache
 
 from google.genai import Client
@@ -22,10 +25,30 @@ TIMEOUT_ATTEMPTS = 2  # un délai dépassé coûte cher à l'utilisateur : un se
 # Connexion impossible ou coupée. Par le nom, comme les délais : httpx et httpx2 ont chacun leurs classes.
 NETWORK_ERRORS = ("ConnectError", "ReadError", "WriteError", "RemoteProtocolError")
 EMBED_BATCH = 50
+# Un tour d'agent dépasse la limite gratuite de Groq (8 000 tokens par minute) : on y attend plus.
+AGENT_FALLBACK_RETRY = {"attempts": 4, "base_wait": 5}  # attentes de 5, 10 puis 20 s
 
 
 class LLMUnavailable(Exception):
     """Message affichable à l'utilisateur quand plus aucun fournisseur ne répond."""
+
+
+# Tour d'agent en cours. Variable de contexte : chaque appel du tour (génération et embeddings des
+# recherches) est rattaché à lui sans passer l'identifiant de fonction en fonction.
+_run_id: ContextVar[int | None] = ContextVar("agent_run_id", default=None)
+
+
+@contextlib.contextmanager
+def tracking_run(run_id: int):
+    token = _run_id.set(run_id)
+    try:
+        yield
+    finally:
+        _run_id.reset(token)
+
+
+class MalformedReply(Exception):
+    """Le fournisseur n'a pas su lire ce que le modèle a produit à la place d'un appel d'outil."""
 
 
 # Les retries intégrés des SDK sont coupés : tenacity les gère, pour journaliser chaque tentative.
@@ -97,6 +120,8 @@ def is_retryable(exc: BaseException | None) -> bool:
 
 def redact(text: str) -> str:
     """Masque les clés API avant tout affichage ou stockage d'un message d'erreur."""
+    # Groq recopie la production ratée du modèle, qui peut contenir des données d'un prospect.
+    text = re.sub(r"['\"]failed_generation['\"].*", "…", text, flags=re.DOTALL)
     for key in (config.GOOGLE_API_KEY, config.GROQ_API_KEY):
         if key:
             text = text.replace(key, "***")
@@ -109,7 +134,7 @@ def _record(operation, provider, model, started, result=None, error=None) -> Non
         with db.connect() as conn:
             conn.execute(
                 "INSERT INTO llm_calls (operation, provider, model, input_tokens, output_tokens,"
-                " latency_ms, success, error) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                " latency_ms, success, error, run_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (
                     operation,
                     provider,
@@ -119,6 +144,7 @@ def _record(operation, provider, model, started, result=None, error=None) -> Non
                     int((time.perf_counter() - started) * 1000),
                     error is None,
                     redact(f"{type(error).__name__}: {error}") if error else None,
+                    _run_id.get(),
                 ),
             )
     except Exception:
@@ -188,6 +214,26 @@ def chat(messages, operation: str, temperature: float = 0.2):
             operation, provider, model, lambda: client(temperature).invoke(messages)
         )
     )
+
+
+def chat_with_tools(messages, tools, operation: str = "agent", temperature: float = 0.2):
+    """Variante de chat() pour l'agent : renvoie (AIMessage avec .tool_calls, fournisseur, modèle).
+
+    tool_choice="any" oblige le modèle à passer par un outil : il ne peut pas répondre à côté.
+    """
+
+    def run(provider, model, client):
+        bound = lambda: client(temperature).bind_tools(tools, tool_choice="any").invoke(messages)  # noqa: E731
+        retry = AGENT_FALLBACK_RETRY if provider == "groq" else {}
+        return _call(operation, provider, model, bound, **retry), provider, model
+
+    try:
+        return _with_fallback(run)
+    except Exception as exc:
+        # Groq (gpt-oss) répond parfois en texte libre malgré tool_choice : erreur 400.
+        if any(code in str(exc) for code in ("output_parse_failed", "tool_use_failed")):
+            raise MalformedReply() from exc
+        raise
 
 
 def stream_chat(messages, operation: str, temperature: float = 0.2, fallback: bool = True):
