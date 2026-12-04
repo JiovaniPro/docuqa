@@ -9,3 +9,6 @@ LLM_MODEL = os.getenv("LLM_MODEL", "")
 FALLBACK_LLM_MODEL = os.getenv("FALLBACK_LLM_MODEL", "")
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "")
 EMBEDDING_DIM = int(os.getenv("EMBEDDING_DIM") or 768)  # doit rester égal à vector(768) en base
+# Débit d'ingestion : à ajuster selon les limites affichées dans AI Studio.
+EMBED_TEXTS_PER_MIN = int(os.getenv("EMBED_TEXTS_PER_MIN") or 80)
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB") or 10)

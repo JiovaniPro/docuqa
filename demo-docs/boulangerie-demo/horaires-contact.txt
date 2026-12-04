@@ -1,0 +1,26 @@
+LE FOURNIL DES TROIS TILLEULS - HORAIRES ET CONTACT
+(Document fictif créé pour la démonstration)
+
+Adresse
+14 rue des Trois Tilleuls, 49000 Angers
+
+Horaires d'ouverture
+Lundi : fermé
+Du mardi au samedi : de 7 h 00 à 19 h 30, sans interruption
+Dimanche : de 7 h 30 à 13 h 00
+
+Jours fériés
+La boutique est ouverte les jours fériés de 7 h 30 à 13 h 00, sauf le 1er janvier, le 1er mai et le 25 décembre où elle est fermée.
+
+Fermeture annuelle
+La boulangerie ferme chaque été du 3 août au 24 août inclus. Aucune commande ne peut être retirée pendant cette période.
+
+Contact
+Téléphone : 01 99 00 14 27
+E-mail : bonjour@fournil-tilleuls.example (réponse sous 3 jours ouvrés, pas de prise de commande)
+
+Accès
+Arrêt de tramway "Les Tilleuls" à 150 mètres. Deux places de stationnement réservées à la clientèle devant la boutique, limitées à 20 minutes. La boutique est accessible aux personnes à mobilité réduite grâce à une rampe située à gauche de l'entrée.
+
+Équipe
+Les artisans boulangers commencent la première fournée à 4 h 00. La responsable des commandes pâtisserie est joignable par téléphone du mardi au vendredi entre 14 h 00 et 17 h 00.

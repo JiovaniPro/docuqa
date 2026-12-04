@@ -97,12 +97,12 @@ def _record(operation, provider, model, started, result=None, error=None) -> Non
         log.exception("Écriture llm_calls impossible")  # le journal ne doit pas casser la réponse
 
 
-def _call(operation: str, provider: str, model: str, fn):
+def _call(operation: str, provider: str, model: str, fn, attempts=MAX_ATTEMPTS, base_wait=1):
     """Exécute fn avec backoff sur 429/5xx. Chaque tentative = une ligne dans llm_calls."""
     # Backoff exponentiel : on attend 1 s puis 2 s... pour laisser le quota ou le serveur se rétablir.
     retrying = Retrying(
-        stop=stop_after_attempt(MAX_ATTEMPTS),
-        wait=wait_exponential(multiplier=1, max=8),
+        stop=stop_after_attempt(attempts),
+        wait=wait_exponential(multiplier=base_wait, max=60),
         retry=retry_if_exception(is_retryable),
         reraise=True,
     )
@@ -146,20 +146,35 @@ def chat(messages, operation: str, temperature: float = 0.2):
 
 
 # Pas de secours pour les embeddings : deux modèles produisent des espaces vectoriels incompatibles.
-def _embed(operation: str, fn):
+def _embed(operation: str, fn, **retry):
     try:
-        return _call(operation, "gemini", config.EMBEDDING_MODEL, fn)
+        return _call(operation, "gemini", config.EMBEDDING_MODEL, fn, **retry)
     except Exception as exc:
         if not is_retryable(exc):
             raise
         raise _unavailable() from exc
 
 
+_next_batch_at = 0.0
+
+
+def _throttle(count: int) -> None:
+    """Espace les lots pour rester sous le quota gratuit par minute."""
+    # ponytail: limite propre à un processus ; compteur partagé si plusieurs workers.
+    global _next_batch_at
+    time.sleep(max(0.0, _next_batch_at - time.monotonic()))
+    _next_batch_at = time.monotonic() + count * 60 / config.EMBED_TEXTS_PER_MIN
+
+
 def embed_docs(texts: list[str]) -> list[list[float]]:
     vectors = []
     for i in range(0, len(texts), EMBED_BATCH):
         batch = texts[i : i + EMBED_BATCH]
-        vectors += _embed("embed_docs", lambda: _embedder().embed_documents(batch))
+        _throttle(len(batch))
+        # En tâche de fond on peut patienter : 5, 10, 20, 40 s couvrent un quota à la minute.
+        vectors += _embed(
+            "embed_docs", lambda: _embedder().embed_documents(batch), attempts=5, base_wait=5
+        )
     return vectors
 
 

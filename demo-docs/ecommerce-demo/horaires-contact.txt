@@ -1,0 +1,27 @@
+ATELIER CORDELUNE - SERVICE CLIENT ET CONTACT
+(Document fictif créé pour la démonstration)
+
+Horaires du service client par téléphone
+Du lundi au vendredi : de 9 h 00 à 18 h 00
+Samedi : de 10 h 00 à 13 h 00
+Dimanche et jours fériés : fermé
+
+Téléphone : 01 99 00 58 63 (prix d'un appel local)
+E-mail : contact@atelier-cordelune.example
+Délai de réponse par e-mail : 24 heures ouvrées au maximum.
+Il n'y a pas de messagerie instantanée sur le site.
+
+Adresse de l'entrepôt et des retours
+Atelier Cordelune - Service retours
+8 quai des Cordiers, 44000 Nantes
+L'entrepôt ne reçoit pas le public.
+
+Expéditions
+Les commandes sont préparées du lundi au vendredi. Aucune expédition n'a lieu le week-end ni les jours fériés.
+
+Congés
+Les expéditions sont suspendues du 24 décembre au 1er janvier inclus. Les commandes passées pendant cette période partent à partir du 2 janvier.
+
+Presse et partenariats
+presse@atelier-cordelune.example
+Les demandes de commandes d'entreprise à partir de 25 articles identiques sont étudiées sur devis, avec une remise de 15 %.
