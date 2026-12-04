@@ -1,0 +1,28 @@
+import logging
+from pathlib import Path
+
+import psycopg
+
+from app.config import DATABASE_URL
+
+log = logging.getLogger(__name__)
+SQL_DIR = Path(__file__).parent.parent / "sql"
+
+
+def connect() -> psycopg.Connection:
+    # ponytail: une connexion par appel ; passer à psycopg_pool si la charge l'exige.
+    return psycopg.connect(DATABASE_URL)
+
+
+def migrate() -> None:
+    """Applique une seule fois, dans l'ordre, chaque fichier sql/NNN_*.sql."""
+    with connect() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (filename TEXT PRIMARY KEY)")
+        done = {r[0] for r in conn.execute("SELECT filename FROM schema_migrations")}
+        for path in sorted(SQL_DIR.glob("*.sql")):
+            if path.name in done:
+                continue
+            log.info("Migration %s", path.name)
+            conn.execute(path.read_text(encoding="utf-8"))
+            conn.execute("INSERT INTO schema_migrations VALUES (%s)", (path.name,))
+        # `with connect()` valide la transaction en sortie : tout passe ou rien.
