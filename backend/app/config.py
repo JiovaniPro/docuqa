@@ -12,3 +12,5 @@ EMBEDDING_DIM = int(os.getenv("EMBEDDING_DIM") or 768)  # doit rester égal à v
 # Débit d'ingestion : à ajuster selon les limites affichées dans AI Studio.
 EMBED_TEXTS_PER_MIN = int(os.getenv("EMBED_TEXTS_PER_MIN") or 80)
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB") or 10)
+TOP_K = int(os.getenv("TOP_K") or 5)
+MIN_SIMILARITY = float(os.getenv("MIN_SIMILARITY") or 0.55)
