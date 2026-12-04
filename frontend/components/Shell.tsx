@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { Brand, Icon, type IconName } from "@/components/Icons";
+import { type Approval, type Run, usePoll } from "@/lib/agent";
 import { type Collection, setCode, useCode, useCollections } from "@/lib/api";
 import { formatDate } from "@/lib/spaces";
 
@@ -19,10 +20,19 @@ export function Shell({ slug, children }: { slug: string; children: (collection:
     if (code === "") router.replace("/");
   }, [code, router]);
 
-  const tabs: { href: string; label: string; icon: IconName }[] = [
+  // Compteur visible : réponses à valider et tours en erreur à relancer.
+  const approvals = usePoll<Approval[]>(collection ? `/approvals?collection=${slug}` : null, 15000);
+  const failed = usePoll<Run[]>(collection ? `/runs?collection=${slug}&statut=erreur` : null, 15000);
+  const todo = (approvals.data?.length ?? 0) + (failed.data?.filter((r) => r.relancable).length ?? 0);
+
+  const tabs: { href: string; label: string; icon: IconName; count?: number }[] = [
     { href: `/c/${slug}`, label: "Discussion", icon: "chat" },
     { href: `/c/${slug}/documents`, label: "Documents", icon: "file" },
+    { href: `/c/${slug}/prospects`, label: "Prospects", icon: "users" },
+    { href: `/c/${slug}/validations`, label: "À valider", icon: "inbox", count: todo },
+    { href: `/c/${slug}/agent`, label: "Agent", icon: "settings" },
   ];
+  const active = (href: string) => (href === `/c/${slug}` ? path === href : path.startsWith(href));
 
   return (
     <div className="flex h-dvh flex-col md:flex-row">
@@ -53,16 +63,23 @@ export function Shell({ slug, children }: { slug: string; children: (collection:
           <Icon name="logout" />
           <span className="sr-only md:not-sr-only">Se déconnecter</span>
         </button>
-        <nav aria-label="Sections" className="col-span-2 flex gap-1 md:flex-col">
+        {/* Sur mobile, cinq colonnes : aucun onglet, ni le compteur, ne sort de l’écran. */}
+        <nav aria-label="Sections" className="col-span-2 grid grid-cols-5 gap-0.5 md:flex md:flex-col md:gap-1">
           {tabs.map((tab) => (
             <Link
               key={tab.href}
               href={tab.href}
-              aria-current={path === tab.href ? "page" : undefined}
-              className="flex min-h-11 flex-1 items-center justify-center gap-2.5 rounded-xl px-3 text-sm font-semibold transition-colors duration-200 hover:bg-white/10 hover:text-white aria-[current=page]:bg-brand-500 aria-[current=page]:text-ink md:flex-none md:justify-start"
+              aria-current={active(tab.href) ? "page" : undefined}
+              className="relative flex min-h-13 min-w-0 flex-col items-center justify-center gap-1 rounded-xl text-[0.68rem] font-semibold whitespace-nowrap transition-colors duration-200 hover:bg-white/10 hover:text-white aria-[current=page]:bg-brand-500 aria-[current=page]:text-ink md:min-h-11 md:flex-row md:justify-start md:gap-2.5 md:px-3 md:text-sm"
             >
               <Icon name={tab.icon} />
               {tab.label}
+              {!!tab.count && (
+                <span className="absolute top-0.5 right-1 grid h-5 min-w-5 place-items-center rounded-full bg-amber-300 px-1 text-xs font-bold text-slate-950 md:static md:ml-auto md:h-6 md:min-w-6">
+                  {tab.count}
+                  <span className="sr-only"> à traiter</span>
+                </span>
+              )}
             </Link>
           ))}
         </nav>

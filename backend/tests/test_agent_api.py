@@ -103,6 +103,16 @@ def test_without_the_right_token_a_conversation_does_not_exist(api):
     assert {(r.status_code, r.json()["detail"]) for r in answers} == {(404, "Conversation inconnue.")}
 
 
+def test_the_contact_page_gets_only_the_company_name(api):
+    assert api.visitor.get("/api/contact/demo").json() == {"slug": "demo", "nom": "Démo"}
+    profiles.save(api.collection, AUTO.model_copy(update={"nom": "Chez Démo", "signature": "secrète"}))
+    assert api.visitor.get("/api/contact/demo").json() == {"slug": "demo", "nom": "Chez Démo"}
+    ws = space(api.owner, "Privé")
+    sql("UPDATE collections SET expires_at = now() - interval '1 minute' WHERE slug = %s", (ws["slug"],))
+    for slug in (ws["slug"], "inconnue"):
+        assert api.visitor.get(f"/api/contact/{slug}").status_code == 404
+
+
 def test_unknown_or_expired_companies_do_not_exist(api):
     ws = space(api.owner)
     assert write(api, slug=ws["slug"]).status_code == 202  # un espace privé a sa page contact

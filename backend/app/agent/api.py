@@ -97,6 +97,21 @@ def contact(request: Request, slug: str, body: ContactMessage, tasks: Background
     return _accepted(conversation_id, token, job.held)
 
 
+@router.get("/contact/{slug}")
+@limiter.limit(lambda: config.CONTACT_READ_LIMIT)
+def read_company(request: Request, slug: str):
+    """Le strict nécessaire pour afficher la page contact."""
+    rows = query(
+        "SELECT col.slug, coalesce(a.nom, col.name) AS nom FROM collections col"
+        " LEFT JOIN agent_profiles a ON a.collection_id = col.id"
+        " WHERE col.slug = %s AND (col.is_demo OR col.expires_at > now())",
+        (slug,),
+    )
+    if not rows:
+        raise HTTPException(404, "Entreprise inconnue.")
+    return rows[0]
+
+
 @router.get("/contact/conversations/{conversation_id}")
 @limiter.limit(lambda: config.CONTACT_READ_LIMIT)
 def read_conversation(request: Request, conversation_id: int):

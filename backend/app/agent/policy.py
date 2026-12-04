@@ -77,8 +77,17 @@ def _matches_subject(subject: str, text: str) -> bool:
 NUMBER = r"(?:\d{1,3}(?: \d{3})+|\d+)(?:[.,]\d+)?"
 
 
+_WORDS = (
+    "un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize|"
+    "vingts?|trente|quarante|cinquante|soixante|cents?|mille|millions?"
+)
+
+
 def amounts(text: str) -> tuple[set[tuple[str, str]], bool]:
-    """(montants et pourcentages chiffrés, reste-t-il une mention d'argent impossible à vérifier)."""
+    """(montants chiffrés, y a-t-il un montant en toutes lettres, impossible à comparer).
+
+    Un montant est un nombre accompagné d'une devise ou d'un pourcentage : « euros » seul n'en est pas un.
+    """
     text = re.sub(r"\b(euros?|eur)\b", "€", normalize(text))
     text = re.sub(r"\bpour ?cents?\b", "%", text)
     text = re.sub(rf"(?<!\d)(?<!\d )€ ?({NUMBER})", r"\1 € ", text)  # « € 7 »
@@ -86,8 +95,7 @@ def amounts(text: str) -> tuple[set[tuple[str, str]], bool]:
     found = {
         (n.replace(" ", "").replace(",", "."), unit) for n, unit in re.findall(rf"({NUMBER}) ?([€%])", text)
     }
-    rest = re.sub(rf"{NUMBER} ?[€%]", " ", text)
-    return found, "€" in rest or "%" in rest
+    return found, bool(re.search(rf"\b(?:{_WORDS}) ?(?:de |d')?[€%]", text))
 
 
 UNITS = {"minute": "min", "min": "min", "heure": "h", "h": "h", "jour": "j", "j": "j",

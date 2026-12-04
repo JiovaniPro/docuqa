@@ -86,8 +86,8 @@ def test_an_amount_written_in_a_cited_passage_is_accepted(texte):
         "Un acompte de 50 % est demandé [1].",
         "La carte cadeau va de 10 à 200 € [1].",  # borne basse inventée
         "Comptez € 7 [1].",
-        "Comptez sept euros [1].",  # montant non vérifiable
-        "Cela fera quelques pour cent [1].",
+        "Comptez sept euros [1].",  # nombre en toutes lettres : non vérifiable
+        "Une baisse de vingt-cinq pour cent [1].",
         "La livraison coûte 8 € [1].",  # 8 existe, mais en kilomètres
     ],
 )
@@ -98,6 +98,19 @@ def test_an_amount_absent_from_the_cited_passages_waits(texte):
 def test_an_amount_from_a_passage_that_is_not_cited_waits():
     result = answer("La livraison coûte 6 € [1].", citations=[{"n": 1, "content": "Nous livrons à Angers."}])
     assert not check(result).auto
+
+
+@pytest.mark.parametrize(
+    "texte",
+    [
+        "Les prix indiqués en euros sont toutes taxes comprises [1].",
+        "Les prix sont indiqués en euros toutes taxes comprises, au tarif affiché en boutique [1].",
+        "Le prix est affiché en boutique, en € [1].",
+        "Nos prix sont exprimés hors pour cent de service [1].",
+    ],
+)
+def test_the_words_euro_or_price_alone_are_not_an_amount(texte):
+    assert check(answer(texte)).reasons == []
 
 
 # ------------------------------------------------------------ remise, devis, négociation
