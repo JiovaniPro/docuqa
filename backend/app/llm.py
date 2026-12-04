@@ -127,13 +127,15 @@ def _unavailable() -> LLMUnavailable:
     )
 
 
-def _with_fallback(run):
+def _with_fallback(run, fallback=True):
     """run(provider, model, client_factory) avec Gemini, puis avec Groq si 429/5xx."""
     try:
         return run("gemini", config.LLM_MODEL, _gemini)
     except Exception as exc:
         if not is_retryable(exc):  # clé invalide, modèle inconnu... : à corriger, pas à masquer
             raise
+        if not fallback:
+            raise _unavailable() from exc
         log.warning("Gemini indisponible après %d essais, bascule vers Groq", MAX_ATTEMPTS)
 
     # Fallback : un second fournisseur indépendant prend le relais, avec son propre quota.
@@ -154,7 +156,7 @@ def chat(messages, operation: str, temperature: float = 0.2):
     )
 
 
-def stream_chat(messages, operation: str, temperature: float = 0.2):
+def stream_chat(messages, operation: str, temperature: float = 0.2, fallback: bool = True):
     """Génère la réponse morceau par morceau.
 
     Retries et bascule ne sont possibles qu'avant le premier morceau : une fois du texte envoyé
@@ -169,7 +171,7 @@ def stream_chat(messages, operation: str, temperature: float = 0.2):
 
         return (provider, model, *_call(operation, provider, model, first_chunk, log_success=False))
 
-    provider, model, started, chunks, total = _with_fallback(start)
+    provider, model, started, chunks, total = _with_fallback(start, fallback)
     error = None
     try:
         if total.text:
@@ -183,6 +185,20 @@ def stream_chat(messages, operation: str, temperature: float = 0.2):
         raise
     finally:
         _record(operation, provider, model, started, result=total, error=error)
+
+
+def judge(messages):
+    """Juge de l'évaluation : Groq uniquement, pour que Gemini ne note pas ses propres réponses."""
+    try:
+        return _call(
+            "judge", "groq", config.FALLBACK_LLM_MODEL,
+            lambda: _groq(0).bind(response_format={"type": "json_object"}).invoke(messages),
+            attempts=5, base_wait=5,
+        )
+    except Exception as exc:
+        if not is_retryable(exc):
+            raise
+        raise _unavailable() from exc
 
 
 # Pas de secours pour les embeddings : deux modèles produisent des espaces vectoriels incompatibles.
