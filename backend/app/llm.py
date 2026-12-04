@@ -4,6 +4,7 @@ import logging
 import time
 from functools import lru_cache
 
+from langchain_core.messages import AIMessageChunk
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 from langchain_groq import ChatGroq
 from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
@@ -97,7 +98,7 @@ def _record(operation, provider, model, started, result=None, error=None) -> Non
         log.exception("Écriture llm_calls impossible")  # le journal ne doit pas casser la réponse
 
 
-def _call(operation: str, provider: str, model: str, fn, attempts=MAX_ATTEMPTS, base_wait=1):
+def _call(operation, provider, model, fn, attempts=MAX_ATTEMPTS, base_wait=1, log_success=True):
     """Exécute fn avec backoff sur 429/5xx. Chaque tentative = une ligne dans llm_calls."""
     # Backoff exponentiel : on attend 1 s puis 2 s... pour laisser le quota ou le serveur se rétablir.
     retrying = Retrying(
@@ -114,7 +115,8 @@ def _call(operation: str, provider: str, model: str, fn, attempts=MAX_ATTEMPTS, 
             except Exception as exc:
                 _record(operation, provider, model, started, error=exc)
                 raise
-            _record(operation, provider, model, started, result=result)
+            if log_success:  # faux en streaming : l'appel n'est fini qu'au dernier morceau
+                _record(operation, provider, model, started, result=result)
             return result
 
 
@@ -125,11 +127,10 @@ def _unavailable() -> LLMUnavailable:
     )
 
 
-def chat(messages, operation: str, temperature: float = 0.2):
-    """Renvoie un AIMessage (texte dans .text). operation : rewrite | answer | judge."""
+def _with_fallback(run):
+    """run(provider, model, client_factory) avec Gemini, puis avec Groq si 429/5xx."""
     try:
-        return _call(operation, "gemini", config.LLM_MODEL,
-                     lambda: _gemini(temperature).invoke(messages))
+        return run("gemini", config.LLM_MODEL, _gemini)
     except Exception as exc:
         if not is_retryable(exc):  # clé invalide, modèle inconnu... : à corriger, pas à masquer
             raise
@@ -137,12 +138,51 @@ def chat(messages, operation: str, temperature: float = 0.2):
 
     # Fallback : un second fournisseur indépendant prend le relais, avec son propre quota.
     try:
-        return _call(operation, "groq", config.FALLBACK_LLM_MODEL,
-                     lambda: _groq(temperature).invoke(messages))
+        return run("groq", config.FALLBACK_LLM_MODEL, _groq)
     except Exception as exc:
         if not is_retryable(exc):
             raise
         raise _unavailable() from exc
+
+
+def chat(messages, operation: str, temperature: float = 0.2):
+    """Renvoie un AIMessage (texte dans .text). operation : rewrite | answer | judge."""
+    return _with_fallback(
+        lambda provider, model, client: _call(
+            operation, provider, model, lambda: client(temperature).invoke(messages)
+        )
+    )
+
+
+def stream_chat(messages, operation: str, temperature: float = 0.2):
+    """Génère la réponse morceau par morceau.
+
+    Retries et bascule ne sont possibles qu'avant le premier morceau : une fois du texte envoyé
+    à l'utilisateur, on ne peut plus recommencer avec un autre modèle.
+    """
+
+    def start(provider, model, client):
+        def first_chunk():
+            started = time.perf_counter()
+            chunks = iter(client(temperature).stream(messages))
+            return started, chunks, next(chunks, AIMessageChunk(content=""))
+
+        return (provider, model, *_call(operation, provider, model, first_chunk, log_success=False))
+
+    provider, model, started, chunks, total = _with_fallback(start)
+    error = None
+    try:
+        if total.text:
+            yield total.text
+        for chunk in chunks:
+            total += chunk  # l'addition cumule aussi le décompte des tokens
+            if chunk.text:
+                yield chunk.text
+    except BaseException as exc:  # inclut GeneratorExit : le client a fermé la connexion
+        error = exc
+        raise
+    finally:
+        _record(operation, provider, model, started, result=total, error=error)
 
 
 # Pas de secours pour les embeddings : deux modèles produisent des espaces vectoriels incompatibles.

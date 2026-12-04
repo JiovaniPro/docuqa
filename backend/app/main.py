@@ -1,12 +1,13 @@
 import logging
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg.rows import dict_row
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from app import db, ingest
+from app import chat, db, ingest
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -95,3 +96,25 @@ def delete_document(document_id: int):
     # Les chunks partent avec le document (ON DELETE CASCADE).
     if not query("DELETE FROM documents WHERE id = %s RETURNING id", (document_id,)):
         raise HTTPException(404, "Document inconnu.")
+
+
+class Message(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=8000)
+
+
+class ChatRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    question: str = Field(min_length=1, max_length=1000)
+    history: list[Message] = Field(default_factory=list, max_length=100)
+
+
+@app.post("/api/collections/{slug}/chat")
+def chat_with_collection(slug: str, body: ChatRequest):
+    collection_id(slug)  # 404 avant d'ouvrir le flux
+    return StreamingResponse(
+        chat.stream(slug, body.question, [m.model_dump() for m in body.history]),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},  # pas de tampon proxy
+    )

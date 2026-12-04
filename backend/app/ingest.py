@@ -3,11 +3,12 @@
 import hashlib
 import logging
 import re
-import tempfile
+from io import BytesIO
 from pathlib import Path
 
-from langchain_community.document_loaders import Docx2txtLoader, PyPDFLoader
+import docx2txt
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+from pypdf import PdfReader
 
 from app import config, db, llm
 
@@ -76,15 +77,13 @@ def extract_pages(filename: str, data: bytes) -> list[str]:
             return [clean(data.decode("utf-8-sig"))]
         except UnicodeDecodeError:
             return [clean(data.decode("cp1252", errors="replace"))]  # anciens fichiers Windows
-    with tempfile.TemporaryDirectory() as tmp:  # les loaders LangChain lisent depuis le disque
-        path = Path(tmp) / f"upload{suffix}"
-        path.write_bytes(data)
-        loader = PyPDFLoader(str(path)) if suffix == ".pdf" else Docx2txtLoader(str(path))
-        try:
-            return [clean(doc.page_content) for doc in loader.load()]
-        except Exception as exc:
-            log.warning("Extraction impossible (%s)", type(exc).__name__)
-            raise Rejected("Fichier illisible ou corrompu.") from exc
+    try:
+        if suffix == ".pdf":
+            return [clean(page.extract_text()) for page in PdfReader(BytesIO(data)).pages]
+        return [clean(docx2txt.process(BytesIO(data)))]
+    except Exception as exc:
+        log.warning("Extraction impossible (%s)", type(exc).__name__)
+        raise Rejected("Fichier illisible ou corrompu.") from exc
 
 
 def chunk_pages(pages: list[str]) -> list[tuple[int, int, str]]:
