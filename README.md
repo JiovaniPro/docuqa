@@ -119,6 +119,8 @@ Mise en production sur un VPS : [DEPLOY.md](DEPLOY.md).
   tour complet. Pendant une panne de Gemini, des conversations finissent « transmises au gérant ».
 - Agent commercial : le délai de 90 s d'un tour est vérifié entre deux appels ; un appel en cours peut
   le dépasser.
+- Agent commercial : dans une relance, des numéros de citation peuvent accompagner une phrase qui
+  n'affirme rien ; ils n'appuient alors aucun fait. La relance est toujours relue par le gérant.
 
 La liste complète : [LIMITES.md](LIMITES.md). Pistes : reranker, OCR, comptes et organisations.
 

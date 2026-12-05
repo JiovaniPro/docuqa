@@ -3,6 +3,7 @@
 // La conversation d'un prospect, utilisée par la page contact et par le widget des vitrines.
 import { useEffect, useId, useRef, useState } from "react";
 import { Cited } from "@/components/Agent";
+import { Backstage } from "@/components/Backstage";
 import { Icon } from "@/components/Icons";
 import { ApiError, message } from "@/lib/api";
 import { contactApi, type Conversation, saveTalk, useTalk } from "@/lib/contact";
@@ -118,6 +119,7 @@ export function ContactChat({
       setView({
         id: sent.conversation_id,
         statut: "en_cours",
+        coulisses: shown?.coulisses,
         messages: [...(shown?.messages ?? []), { auteur: "prospect", texte: body, citations: [] }],
       });
     } catch (e) {
@@ -238,16 +240,20 @@ export function ContactChat({
             Envoyer
           </button>
         </div>
-        {compact && talk && (
+      </form>
+      {compact && talk && (
+        <div className="flex flex-wrap gap-4 bg-white px-3 pb-3">
+          {shown?.coulisses && <Backstage slug={slug} talk={talk} onDecided={() => setAttempt((n) => n + 1)} />}
           <button type="button" className="cursor-pointer py-1 text-xs font-semibold text-slate-700 underline" onClick={forget}>
             Nouvelle conversation
           </button>
-        )}
-      </form>
+        </div>
+      )}
 
       {link && (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <p className="mr-auto text-slate-600">Gardez ce lien privé pour retrouver votre conversation.</p>
+          {shown?.coulisses && talk && <Backstage slug={slug} talk={talk} onDecided={() => setAttempt((n) => n + 1)} />}
           <button type="button" className="btn-secondary" onClick={() => void navigator.clipboard?.writeText(link).then(() => setCopied(true))}>
             <Icon name={copied ? "check" : "copy"} className="size-4" />
             {copied ? "Lien copié" : "Copier mon lien"}

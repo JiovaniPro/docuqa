@@ -544,6 +544,7 @@ def main() -> int:
     if cache.setdefault("corpus", corpus) != corpus:
         print("Attention : les documents de démo ont changé depuis l'enregistrement.")
     config.AGENT_DAILY_RUNS = 10**6  # le plafond du jour protège la production, pas la mesure
+    config.ALERT_EMAIL_TO = ""  # une mesure n'alerte personne
     recorder = Recorder(cache, args.rejouer, save=lambda: save_cache(cache))
     rows, since = [], _last_call()
     try:

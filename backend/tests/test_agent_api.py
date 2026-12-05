@@ -75,7 +75,7 @@ def test_a_prospect_writes_without_access_code_and_reads_the_sourced_reply(api):
     assert seen["messages"][1]["citations"][0] == {
         "n": 1, "document": "CGV.pdf", "page": 2, "content": "Livraison dans un rayon de 8 km."
     }
-    assert set(seen) == {"statut", "messages"}  # ni score, ni raisons, ni trace côté prospect
+    assert set(seen) == {"statut", "messages", "coulisses"}  # ni score, ni raisons, ni trace ici
 
 
 def test_a_held_reply_stays_invisible(api):

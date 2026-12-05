@@ -17,11 +17,13 @@ def start_run(conversation_id: int, trigger: str, conn=None, approval_id: int | 
         return own.execute(sql, params).fetchone()[0]
 
 
-def log_tool(run_id: int, name: str, arguments: dict, result: str, duration_ms: int, error: bool) -> None:
+def log_tool(run_id: int, name: str, arguments: dict, result: str, duration_ms: int, error: bool,
+             passages: list[dict] | None = None) -> None:
     with db.connect() as conn:
         conn.execute(
-            "INSERT INTO tool_calls (run_id, ordre, outil, arguments, resultat_resume, duree_ms, erreur)"
-            " SELECT %(run)s, coalesce(max(ordre), 0) + 1, %(name)s, %(args)s, %(result)s, %(ms)s, %(error)s"
+            "INSERT INTO tool_calls (run_id, ordre, outil, arguments, resultat_resume, duree_ms, erreur, passages)"
+            " SELECT %(run)s, coalesce(max(ordre), 0) + 1, %(name)s, %(args)s, %(result)s, %(ms)s, %(error)s,"
+            " %(passages)s"
             " FROM tool_calls WHERE run_id = %(run)s",
             {
                 "run": run_id,
@@ -30,6 +32,7 @@ def log_tool(run_id: int, name: str, arguments: dict, result: str, duration_ms: 
                 "result": None if error else result[:SUMMARY_CHARS],
                 "ms": duration_ms,
                 "error": result[:SUMMARY_CHARS] if error else None,
+                "passages": None if passages is None else Jsonb(passages),
             },
         )
 

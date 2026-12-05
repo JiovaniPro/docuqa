@@ -6,6 +6,8 @@ import { ApiError } from "@/lib/api";
 export type Talk = { id: number; token: string };
 export type Conversation = {
   statut: "en_cours" | "en_attente" | "repondu";
+  /** Vrai dans les démos : le visiteur peut voir le travail de l'agent. */
+  coulisses?: boolean;
   messages: { auteur: "prospect" | "entreprise"; texte: string; citations: Citation[] }[];
 };
 

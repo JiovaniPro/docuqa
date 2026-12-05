@@ -24,7 +24,7 @@ from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
 from app import config, db, llm, workspaces
-from app.agent import journal, memory, policy, profiles, prompts, qualification, tools
+from app.agent import alerts, journal, memory, policy, profiles, prompts, qualification, tools
 
 log = logging.getLogger(__name__)
 
@@ -147,7 +147,7 @@ def tools_node(state: State) -> dict:
             else:
                 content, error = _execute(name, arguments, turn)
             elapsed = int((time.perf_counter() - started) * 1000)
-            journal.log_tool(state["run_id"], name, arguments, content, elapsed, error)
+            journal.log_tool(state["run_id"], name, arguments, content, elapsed, error, turn.pop("trouves", None))
         answers.append(
             ToolMessage(content, tool_call_id=request["id"], name=name, status="error" if error else "success")
         )
@@ -232,6 +232,7 @@ def policy_node(state: State) -> dict:
              Jsonb(result.get("citations", [])), state.get("relance", False)),
         ).fetchone()[0]
         conn.execute("UPDATE conversations SET statut = 'a_valider' WHERE id = %s", (state["conversation_id"],))
+    alerts.notify(state["collection_id"], verdict.reasons)  # en arrière-plan, après l'enregistrement
     return {**done, "raisons": verdict.reasons, "approbation_id": approval_id, "envoi": None}
 
 

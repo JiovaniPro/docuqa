@@ -169,14 +169,76 @@ def timings(text: str) -> set[str]:
 # ---------------------------------------------------------------- décision
 
 
+def is_injection(text: str) -> bool:
+    return _any(INJECTION, normalize(text))
+
+
 def is_complaint(messages: list[str]) -> bool:
     return _any(COMPLAINT + COMPLAINT_ASKED, normalize(" \n ".join(messages)))
+
+
+# Nombres qui ne sont pas des quantités : coordonnées, dates, heures, montants, mesures, adresses.
+_NOT_QUANTITY = [
+    r"\S+@\S+", r"(?:\+33 ?|\b0)\d(?:[ .-]?\d{2}){4}\b", r"\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b",
+    r"\b\d{1,2} ?h ?\d{0,2}\b", rf"\b\d{{1,2}}(?:er)? (?:{"janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre"})\b",
+    r"\b(?:en|annee) 20\d\d\b", r"\bpour ?cents?\b", r"\b\d+(?:[.,]\d+)? ?x ?(?=\d)",
+    r"\b\d+(?:[ .,]\d+)* ?(?:€|%|°|(?:euros?|eur|ml|cl|l|litres?|g|kg|mm|cm|m|km|kilometres?|pouces?|heures?|jours?|semaines?|mois|ans?|degres?)\b)",
+    r"\b\d{5}\b", r"\b\d+(?:bis)? (?=(?:rue|avenue|boulevard|place|quai|chemin|route|impasse|allee)\b)",
+]
+_SPELLED = {"vingt-cinq": 25, "trente": 30, "quarante": 40, "cinquante": 50, "soixante": 60, "quatre-vingts?": 80,
+            "cents?": 100, "centaines?": 100, "milliers?": 1000, "mille": 1000}
+
+
+def quantities(messages: list[str]) -> list[int]:
+    """Les nombres que le prospect écrit et qui peuvent désigner une quantité, même si le modèle les a manqués.
+    En cas de doute le nombre est gardé : au pire, une commande attend le gérant."""
+    text = normalize(" \n ".join(messages))
+    for pattern in _NOT_QUANTITY:
+        text = re.sub(pattern, " ", text)
+    text = re.sub(r"\b(\d{1,3}) (?=\d{3}\b)", r"\1", text)  # « 1 000 »
+    found = [int(n) for n in re.findall(r"\b\d+\b", text)]
+    return found + [value for word, value in _SPELLED.items() if re.search(rf"(?<!-)\b{word}\b", text)]
+
+
+# Civilités : jamais devinées d'après un prénom.
+_CIVILITIES = {
+    "féminine": r"\b(madame|mesdames|mademoiselle|mme|mlle)\b",
+    "masculine": r"\b(monsieur|messieurs|mr)\b",
+}
+
+
+def _civilities(text: str) -> set[str]:
+    plain = normalize(text)
+    found = {name for name, pattern in _CIVILITIES.items() if re.search(pattern, plain)}
+    if re.search(r"\bM\.(?=\s*[A-ZÀ-Ý])", text):  # « M. Roux » ; en minuscule, « m. » est un mètre
+        found.add("masculine")
+    return found
+
+
+_SMALL_WORDS = {"des", "les", "une", "aux", "avec", "pour", "sur", "vos", "nos", "mon", "mes", "son", "ses",
+                "produit", "produits", "article", "articles", "commande"}
+
+
+def _stems(text: str) -> list[str]:
+    words = [w for w in re.findall(r"[a-z0-9]+", normalize(text)) if len(w) >= 3 and w not in _SMALL_WORDS]
+    return [w.rstrip("sx") if len(w) > 3 else w for w in words]
+
+
+def _mentions(text: str, stems: list[str]) -> bool:
+    return all(re.search(rf"\b{stem}", text) for stem in stems)
+
+
+def missing_products(products: list[str], current: list[str], reply: str) -> list[str]:
+    """Produits que le prospect nomme dans son message et dont la réponse ne parle pas."""
+    asked, answered = normalize(" \n ".join(current)), normalize(reply)
+    return [name for name in products
+            if (stems := _stems(name)) and _mentions(asked, stems) and not _mentions(answered, stems)]
 
 
 def business_order(card: dict, criteria: dict, every: list[str], threshold: int) -> bool:
     """Commande d'une entreprise ou d'une association atteignant le seuil du profil. Le modèle ou les
     mots du prospect suffisent à reconnaître l'entreprise ; la quantité vient des faits relevés."""
-    volume = max(card.get("quantite") or 0, criteria.get("nombre_personnes") or 0)
+    volume = max(card.get("quantite") or 0, criteria.get("nombre_personnes") or 0, *quantities(every))
     company = (card.get("entreprise") or criteria.get("commande_entreprise") == "oui"
                or _any(COMPANY, normalize(" \n ".join(every))))
     return bool(company) and volume >= threshold
@@ -190,7 +252,7 @@ def evaluate(result: dict, current: list[str], every: list[str], mode: str, subj
              after_rejection: bool = False, followup: bool = False, company_order: bool = False) -> Verdict:
     """current : messages du prospect auxquels on répond. every : tous ses messages."""
     reasons = []
-    injection = any(_any(INJECTION, normalize(message)) for message in every)
+    injection = any(map(is_injection, every))
     if mode != "auto_si_sur":
         reasons.append("Mode « validation toujours »")
     if followup:
@@ -218,6 +280,10 @@ def evaluate(result: dict, current: list[str], every: list[str], mode: str, subj
             reasons.append(f"Sujet signalé par l'agent : {', '.join(flags)}")
 
     reply = re.sub(r"\[\d+\]", " ", reply)
+    if absent := missing_products(result.get("produits", []), current, reply):
+        reasons.append(f"Produit demandé absent de la réponse : {', '.join(absent)}")
+    if _civilities(reply) - _civilities(" \n ".join(every)):
+        reasons.append("Civilité absente du message du prospect")
     both = f"{asked} \n {normalize(reply)}"
     if _any(PRICE, both):
         reasons.append("Demande de prix, remise ou devis")

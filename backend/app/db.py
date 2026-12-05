@@ -28,6 +28,16 @@ def migrate() -> None:
         # `with connect()` valide la transaction en sortie : tout passe ou rien.
 
 
+def take(conn: psycopg.Connection, name: str, cap: int) -> bool:
+    """Débite un compteur du jour en une instruction atomique ; faux si le plafond est atteint."""
+    return conn.execute(
+        "INSERT INTO daily_counters (day, name, n) SELECT current_date, %(name)s, 1 WHERE %(cap)s >= 1"
+        " ON CONFLICT (day, name) DO UPDATE SET n = daily_counters.n + 1"
+        " WHERE daily_counters.n < %(cap)s RETURNING n",
+        {"name": name, "cap": cap},
+    ).fetchone() is not None
+
+
 INTERRUPTED = "Traitement interrompu par un redémarrage du serveur. Renvoyez le fichier pour le relancer."
 
 

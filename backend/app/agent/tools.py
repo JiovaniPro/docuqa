@@ -111,6 +111,11 @@ class proposer_reponse(BaseModel):
         description="« oui » si les extraits cités répondent à la demande, ou si votre texte n'affirme rien ; "
         "« non » si l'information demandée n'y est pas, même si vous pensez pouvoir la déduire.",
     )
+    produits_demandes: list[str] = Field(
+        max_length=10,
+        description="Produits ou services que le prospect nomme dans son dernier message, recopiés avec ses "
+        "mots, sans les quantités. Liste vide s'il n'en nomme aucun.",
+    )
     # Redemandée ici : au moment de conclure, le modèle a lu tous les extraits.
     zone_couverte: Fact = _fact(f"Conclusion sur le lieu demandé après lecture des extraits. {ZONE}")
 
@@ -138,7 +143,7 @@ def _search(args: chercher_dans_documents, turn: dict) -> str:
     if not hits:
         return "Aucun extrait pertinent : les documents ne répondent pas à cette question."
     known = {p["chunk_id"]: p["n"] for p in turn["passages"]}
-    blocks = []
+    blocks, found = [], []
     for hit in hits:
         if hit.id not in known:  # le même extrait garde son numéro d'une recherche à l'autre
             known[hit.id] = max(known.values(), default=0) + 1
@@ -147,6 +152,8 @@ def _search(args: chercher_dans_documents, turn: dict) -> str:
                  "page": hit.page, "content": hit.content}
             )
         blocks.append(f'<extrait n="[{known[hit.id]}]">\n{data(hit.content)}\n</extrait>')
+        found.append({"n": known[hit.id], "document": hit.filename, "page": hit.page, "content": hit.content})
+    turn["trouves"] = found  # pour la trace : les coulisses montrent les extraits avec leur source
     return "\n".join(blocks)
 
 
@@ -238,6 +245,7 @@ def _propose(args: proposer_reponse, turn: dict) -> str:
         "citations": [passages[n] for n in sorted(cited)],
         "sujets_sensibles": args.sujets_sensibles,
         "dans_extraits": args.reponse_dans_extraits,
+        "produits": args.produits_demandes,
     }
     return "Réponse proposée. Le tour est terminé."
 

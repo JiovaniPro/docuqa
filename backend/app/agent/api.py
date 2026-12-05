@@ -47,7 +47,7 @@ class ContactMessage(BaseModel):
 def conversation_of(conversation_id: int, request: Request, collection: int | None = None) -> dict:
     """La conversation, seulement avec son jeton. Sinon toujours la même réponse 404."""
     rows = query(
-        "SELECT c.id, c.collection_id, c.statut, c.token_hash FROM conversations c"
+        "SELECT c.id, c.collection_id, c.statut, c.token_hash, col.is_demo FROM conversations c"
         " JOIN collections col ON col.id = c.collection_id"
         " WHERE c.id = %s AND (col.is_demo OR col.expires_at > now())",
         (conversation_id,),
@@ -115,7 +115,7 @@ def read_company(request: Request, slug: str):
 @router.get("/contact/conversations/{conversation_id}")
 @limiter.limit(lambda: config.CONTACT_READ_LIMIT)
 def read_conversation(request: Request, conversation_id: int):
-    conversation_of(conversation_id, request)
+    talk = conversation_of(conversation_id, request)
     running = query(
         "SELECT 1 FROM agent_runs WHERE conversation_id = %s AND statut = 'en_cours'", (conversation_id,)
     )
@@ -127,6 +127,7 @@ def read_conversation(request: Request, conversation_id: int):
     answered = bool(messages) and messages[-1]["auteur"] != "prospect"
     return {
         "statut": "repondu" if answered else "en_cours" if running else "en_attente",
+        "coulisses": talk["is_demo"],  # les espaces privés ne les montrent qu'à leur propriétaire
         "messages": [
             {
                 "auteur": "prospect" if m["auteur"] == "prospect" else "entreprise",

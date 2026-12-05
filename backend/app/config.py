@@ -40,6 +40,16 @@ CONTACT_RATE_LIMIT = os.getenv("CONTACT_RATE_LIMIT") or "5/minute;30/day"
 CONTACT_READ_LIMIT = os.getenv("CONTACT_READ_LIMIT") or "60/minute"
 CONTACT_MESSAGES_PER_CONVERSATION = int(os.getenv("CONTACT_MESSAGES_PER_CONVERSATION") or 20)  # par 24 h
 AGENT_DAILY_RUNS = int(os.getenv("AGENT_DAILY_RUNS") or 100)  # tous prospects réunis ; protège les quotas
+# « Jouer le gérant » dans les coulisses d'une démo : par adresse, puis par jour tous visiteurs confondus.
+PLAY_RATE_LIMIT = os.getenv("PLAY_RATE_LIMIT") or "5/minute;30/day"
+PLAY_DAILY_CAP = int(os.getenv("PLAY_DAILY_CAP") or 30)
+# Alerte e-mail au gérant : désactivée tant que le destinataire ou le serveur sont vides.
+ALERT_EMAIL_TO = os.getenv("ALERT_EMAIL_TO", "").strip()
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.getenv("SMTP_PORT") or 587)
+SMTP_USER = os.getenv("SMTP_USER", "").strip()
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+ALERT_DAILY_CAP = int(os.getenv("ALERT_DAILY_CAP") or 20)  # jamais plus de 20, quoi qu'on écrive
 # Relances : fréquence du passage (0 = désactivé) et nombre maximal lancé à chaque passage.
 FOLLOWUP_INTERVAL_MINUTES = float(os.getenv("FOLLOWUP_INTERVAL_MINUTES") or 60)
 FOLLOWUP_BATCH = int(os.getenv("FOLLOWUP_BATCH") or 5)

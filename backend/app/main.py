@@ -13,7 +13,7 @@ from slowapi.util import get_remote_address
 
 from app import chat, config, db, ingest, workspaces
 from app.access import collection_id, limiter, presented, query
-from app.agent import api, followups, graph, memory, profiles
+from app.agent import api, backstage, followups, graph, memory, profiles
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -230,3 +230,4 @@ def chat_with_collection(request: Request, slug: str, body: ChatRequest):
 
 
 app.include_router(api.router)  # page contact et back-office de l'agent
+app.include_router(backstage.router)  # les coulisses d'une démo
