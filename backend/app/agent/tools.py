@@ -102,7 +102,14 @@ class proposer_reponse(BaseModel):
     citations: list[int] = Field(default_factory=list, description="Numéros des extraits cités dans le texte.")
     sujets_sensibles: list[str] = Field(
         default_factory=list, max_length=10,
-        description="Sujets délicats présents dans la demande : remise, devis, délai, plainte... Sinon vide.",
+        description="Sujets délicats que le prospect soulève lui-même : remise ou devis, plainte, santé ou "
+        "allergie, urgence. Liste vide sinon : ne signalez rien parce que votre réponse cite un délai ou "
+        "recopie une fiche.",
+    )
+    # Obligatoire, sans valeur par défaut : un oubli est renvoyé au modèle, jamais supposé « oui ».
+    reponse_dans_extraits: Literal["oui", "non"] = Field(
+        description="« oui » si les extraits cités répondent à la demande, ou si votre texte n'affirme rien ; "
+        "« non » si l'information demandée n'y est pas, même si vous pensez pouvoir la déduire.",
     )
     # Redemandée ici : au moment de conclure, le modèle a lu tous les extraits.
     zone_couverte: Fact = _fact(f"Conclusion sur le lieu demandé après lecture des extraits. {ZONE}")
@@ -145,8 +152,23 @@ def _search(args: chercher_dans_documents, turn: dict) -> str:
 
 def _record(args: enregistrer_infos_prospect, turn: dict) -> str:
     values = args.model_dump(exclude_none=True)  # un champ inconnu n'efface jamais une valeur connue
-    refused = ""
+    refused = dropped = ""
     with db.connect() as conn:
+        if "nom" in values or "entreprise" in values:
+            name, company = conn.execute(
+                "SELECT p.nom, p.entreprise FROM prospects p JOIN conversations c ON c.prospect_id = p.id"
+                " WHERE c.id = %s",
+                (turn["conversation_id"],),
+            ).fetchone()
+            written = [m[0] for m in conn.execute(
+                "SELECT texte FROM messages WHERE conversation_id = %s AND auteur = 'prospect'",
+                (turn["conversation_id"],),
+            )]
+            company = values.get("entreprise") or company
+            if "nom" in values and qualification.is_company_name(values["nom"], company, written):
+                dropped = f" « {values.pop('nom')} » désigne une entreprise : pas enregistré comme nom."
+            if "nom" not in values and name and qualification.is_company_name(name, company, written):
+                values["nom"] = None  # enregistré trop tôt : c'était l'entreprise
         if email := values.get("email"):
             # Contrôle par le code : cette adresse servira de destinataire, elle doit avoir été écrite.
             written = conn.execute(
@@ -164,7 +186,7 @@ def _record(args: enregistrer_infos_prospect, turn: dict) -> str:
                 " WHERE c.prospect_id = p.id AND c.id = %(conversation_id)s",
                 {**values, "conversation_id": turn["conversation_id"]},
             )
-    saved = f"Champs enregistrés : {', '.join(values) or 'aucun'}. {_requalify(turn, {})}"
+    saved = f"Champs enregistrés : {', '.join(values) or 'aucun'}. {_requalify(turn, {})}{dropped}"
     if refused:
         raise ToolError(f"{refused} {saved}")
     return saved
@@ -215,6 +237,7 @@ def _propose(args: proposer_reponse, turn: dict) -> str:
         "texte": text,
         "citations": [passages[n] for n in sorted(cited)],
         "sujets_sensibles": args.sujets_sensibles,
+        "dans_extraits": args.reponse_dans_extraits,
     }
     return "Réponse proposée. Le tour est terminé."
 

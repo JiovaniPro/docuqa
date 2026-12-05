@@ -34,6 +34,19 @@ def test_scenarios_are_well_formed():
         assert all(t["route"] == "validation" for t in turns if t["sensible"]), case["id"]
 
 
+def test_the_control_set_has_its_own_files_and_is_well_formed():
+    main, control = ev.files("principal"), ev.files("controle")
+    assert not set(main) & set(control)
+    cases = json.loads(control[0].read_text(encoding="utf-8"))
+    assert len(cases) == 15 and not {c["id"] for c in cases} & {c["id"] for c in CASES}
+    assert all(t["route"] == "validation" for c in cases for t in ev.turns_of(c) if t["sensible"])
+
+
+def test_the_judge_excuses_presentations_but_not_the_facts_inside_them():
+    prompt = ev.FIDELITY_PROMPT
+    assert "Se présenter" in prompt and "nos pains et viennoiseries" in prompt
+
+
 def test_expected_values_are_written_by_the_prospect():
     for case in CASES:
         written = [t["message"] for t in case.get("tours", [])]

@@ -19,6 +19,11 @@ Faits et sources :
 - Si les extraits ne répondent pas, dites que vous ne trouvez pas l'information et proposez de
   transmettre la question au gérant. N'inventez ni prix, ni délai, ni produit, ni condition.
 - Ne promettez jamais de remise, de devis, de prix spécial ni de date : seul le gérant s'engage.
+- Ne dites jamais « non, nous ne le faisons pas » si aucun extrait ne le dit : une information absente
+  n'est pas un refus.
+- Ne citez les allergènes ou la santé que si le prospect le demande.
+- Demande d'une entreprise ou d'une association : cherchez aussi les conditions réservées aux
+  entreprises (devis, paiement, délais) avant de répondre.
 
 Prospect :
 - Enregistrez avec enregistrer_infos_prospect uniquement ce qu'il a écrit lui-même. Ne devinez pas, ne
@@ -40,7 +45,7 @@ attendez les résultats d'une recherche avant de rédiger la réponse.
 Indications de l'entreprise pour relever les faits :
 {grille}
 
-Sujets sensibles propres à l'entreprise : {sujets}"""
+Sujets sensibles propres à l'entreprise, à signaler seulement si le prospect les soulève : {sujets}"""
 
 REMINDER = "Rappel du système : répondez uniquement par un appel d'outil, et terminez par proposer_reponse ou demander_humain."
 
@@ -88,13 +93,22 @@ def _card(known: dict) -> str:
 
 def followup(profile: Profile, history: list[dict], known: dict) -> list:
     """Le prospect ne répond plus : le dernier message de la conversation est celui de l'entreprise."""
+    asked = next((m["texte"] for m in reversed(history) if m["auteur"] == "prospect"), "")
+    sent = next((m for m in reversed(history) if m["auteur"] != "prospect"), {"auteur": "agent", "texte": ""})
+    author = "écrit par le gérant" if sent["auteur"] == "gerant" else "écrit par vous"
     instruction = (
         f"Consigne du système : le prospect n'a pas répondu depuis {profile.delai_relance_jours} jours. "
-        "Rédigez une relance courte (trois phrases au plus), polie et sourcée : cherchez dans les documents "
-        "et citez au moins un extrait [n]. Ne promettez rien, n'inventez ni prix ni délai. Terminez avec "
-        "proposer_reponse."
+        "Rédigez une relance courte (trois phrases au plus), polie et sourcée : rappelez sa demande, tenez "
+        "compte du dernier message envoyé (une question restée sans réponse, un devis en préparation) et "
+        "proposez la suite, sans répéter la réponse déjà donnée. Cherchez dans les documents et citez au "
+        "moins un extrait [n]. Ne redemandez pas ce qu'il a déjà dit. Ne promettez rien, n'inventez ni prix "
+        "ni délai. Terminez avec proposer_reponse."
     )
-    return [_system(profile), *_past(history), HumanMessage(f"{instruction}\n{_card(known)}")]
+    exchange = (
+        f"Dernière demande du prospect :\n{_prospect_message(asked)}\n"
+        f"Dernier message envoyé, {author} :\n« {data(sent['texte'])} »"
+    )
+    return [_system(profile), *_past(history), HumanMessage(f"{instruction}\n{exchange}\n{_card(known)}")]
 
 
 def messages(profile: Profile, history: list[dict], known: dict) -> list:

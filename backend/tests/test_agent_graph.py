@@ -24,8 +24,9 @@ def search(question="livraison"):
     return call("chercher_dans_documents", question=question)
 
 
-def propose(texte="Nous livrons dans un rayon de 8 km [1].", citations=(1,), sujets=()):
-    return call("proposer_reponse", texte=texte, citations=list(citations), sujets_sensibles=list(sujets))
+def propose(texte="Nous livrons dans un rayon de 8 km [1].", citations=(1,), sujets=(), dans_extraits="oui"):
+    return call("proposer_reponse", texte=texte, citations=list(citations), sujets_sensibles=list(sujets),
+                reponse_dans_extraits=dans_extraits)
 
 
 class Model:
@@ -136,6 +137,7 @@ def test_a_full_turn_searches_records_qualifies_and_stops_on_a_proposal(agent):
         + qualification.sentence(["email", "date_souhaitee", "nom"], "vous").join([chr(10) * 2, ""]),
         "citations": [{"n": 1, "chunk_id": 7, "document": "CGV.pdf", "page": 2, "content": HIT.content}],
         "sujets_sensibles": [],
+        "dans_extraits": "oui",
     }
     saved = prospect(agent.conversation)
     assert (saved["lieu"], saved["quantite"], saved["score"], saved["nom"]) == ("Angers", 200, "chaud", None)

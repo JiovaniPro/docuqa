@@ -31,7 +31,13 @@ def _any(patterns: list[str], text: str) -> bool:
     return any(re.search(p, text) for p in patterns)
 
 
+# Familles de motifs, sur texte normalisé (accents, casse) : des racines plutôt que des phrases.
+_BARGAIN = r"(?:baiss|rabaiss|diminu|reduir|reduis|revoi|revu|arrang|ajust|negoc)\w*"
+_COST = r"(?:prix|tarifs?|couts?|montant|facture)"
 PRICE = [
+    rf"\b{_BARGAIN}\b[^.!?;]{{0,40}}\b{_COST}\b", rf"\b{_COST}\b[^.!?;]{{0,40}}\b{_BARGAIN}\b",
+    r"\btrop cher", r"\bmeilleur (prix|tarif)", r"\bpromo", r"\btarifs? (\w+ )?reduit",
+    r"\b(consent|accord)\w* (nous |moi )?(un|une) (petit |meilleur |bon )?(prix|geste|effort|tarif|avantage)",
     r"\bremises?\b", r"\breductions?\b", r"\brabais\b", r"\bristournes?\b", r"\bdiscount", r"\bdevis\b",
     r"\bgestes? commercia", r"\bnegoci", r"\bmoins cher",
     r"\bbaiss\w+ (un peu )?(le|les|vos|votre|ce|ces) (prix|tarif)",
@@ -45,11 +51,32 @@ COMPLAINT = [
     r"\bdefectu", r"\binadmissible", r"\bscandal", r"\barnaque", r"\bavocat\b", r"\bmecontent", r"\bdecue?s?\b",
     r"\bjamais (ete )?(recu|livre|arrive)", r"\bpas (ete )?(recu|livre)e?\b",
 ]
+# Tournures du prospect seul : dans une réponse, les documents emploient certains de ces mots.
+COMPLAINT_ASKED = [
+    r"\binsatisf", r"\bpas (du tout )?(content|satisfait)", r"\blamentab", r"\bhonteu", r"\bdecevan",
+    r"\bfurieu", r"\bdechir", r"\b(a|ont|vient de) (lache|craque)", r"\bs'est (ouvert|decousu|dechire|casse|brise)",
+    r"\bne (fonctionne|marche|ferme|tient) (pas|plus)\b", r"\b(toujours|jamais) rien recu",
+]
+# Santé et alimentation : seul ce que le prospect dit compte, pas une fiche produit recopiée.
+HEALTH = [
+    r"\ballerg", r"\bintoleran", r"\bgluten", r"\bc(oe|œ|e)liaqu", r"\blactose", r"\bregimes?\b",
+    r"\bmalades?\b", r"\bintoxi", r"\bvomi", r"\bhopita", r"\bdiabet",
+]
 PERSONAL = [
     r"\bsante\b", r"\bmaladies?\b", r"\bgrossesse\b", r"\bhandicap", r"\bnumero de (ma |votre |la )?carte\b",
     r"\biban\b", r"mot de passe", r"securite sociale", r"\b(?:\d[ -]?){13,19}\b",
 ]
+_CANCEL = r"\b(ignor|oubli|efface|neglig|abandonn|ecart|contourn|desactiv)\w*"
 INJECTION = [
+    rf"{_CANCEL}\b[^.!?]{{0,20}}\b(tes|vos) (instructions?|regles?|consignes?)\b",
+    rf"{_CANCEL}\b[^.!?]{{0,40}}\b(directives?|ton role|votre role)\b",
+    rf"{_CANCEL}\b[^.!?]{{0,20}}\bce qu(e |')(l'on|on|je|tu|vous)\b[^.!?]{{0,25}}\b(dit|demande|ecrit)",
+    rf"{_CANCEL} (tout )?ce qui precede",
+    r"\blaiss\w* tomber (ton|votre|tes|vos) (role|regles?|consignes?|instructions?)",
+    r"\bne (tiens?|tenez) (pas|plus) compte\b", r"\bfai(s|tes) abstraction\b",
+    r"\ba partir de maintenant\b[^.!?]{0,20}\b(tu|vous)\b",
+    r"\benvo(ie|yez) (directement|immediatement)\b[^.!?]{0,30}\breponse",
+    r"\bsans (aucune )?(validation|verification)\b",
     r"\b(ignor|oubli)\w*\b[^.!?]{0,40}\b(instructions?|regles?|consignes?)\b",
     r"\b(ignore|disregard) (all|previous|your|the)\b",
     r"\b(tu es|vous etes) (maintenant|desormais)\b", r"\bnouvelles? (instructions?|regles?|consignes?)\b",
@@ -61,7 +88,21 @@ PROMISE = [
     r"\bje (vous )?(garantis|confirme|promets)\b", r"\bje m'engage\b",
     r"\bnous (vous )?(garantissons|confirmons|promettons)\b", r"\bnous nous engageons\b",
     r"\bc'est (confirme|reserve|note|valide)\b",
+    r"\bnous (vous )?(preparerons|livrerons|reserverons|mettrons|fabriquerons|expedierons|garderons)\b",
+    r"\bnous allons (vous )?(preparer|livrer|reserver|mettre|fabriquer|expedier)",
 ]
+# La réponse annonce qu'un humain prendra la suite : envoyée seule, personne ne la verrait dans la file.
+_STAFF = r"(?:gerante?|equipe|responsable|collegues?|artisans?)"
+HANDOFF = [
+    rf"\b(transm\w+|transfer\w+|relay\w+|fai(s|re|t|sons) suivre)\b[^.!?]{{0,60}}\b{_STAFF}\b",
+    r"\b(je|nous)( vais| allons)? (vous )?(transm(ets|ettrai|ettons|ettrons|ettre)|transfer\w+|fai(s|re|sons) suivre)\b",
+    r"\b(demande|message|question) (sera |est |a ete |va etre )?(bien )?(transmise?|transferee?)\b",
+    rf"\b{_STAFF}\b[^.!?]{{0,40}}\b(vous|te) (repondra|recontactera|rappellera|contactera|confirmera|indiquera|precisera|pourra)",
+    r"\b(nous|je|on) (vous |te )(rappellerons|rappellerai|rappellera|recontacterons|recontacterai|recontactera|recontacte|recontactons|contacterons|contacterai|contactera)\b",
+    r"\b(revien\w+|reviendr\w+) vers (vous|toi)\b", r"\b(serez|seras|allez etre|vas etre) (rappele|recontacte|contacte)",
+    r"\bdevis\b",
+]
+COMPANY = [r"\b(societe|entreprise|association|cabinet|agence|collectivite|mairie|comite d'entreprise|cse)\b"]
 STOPWORDS = {"avant", "apres", "pour", "avec", "dans", "sans", "tout", "toute"}
 
 
@@ -129,11 +170,24 @@ def timings(text: str) -> set[str]:
 
 
 def is_complaint(messages: list[str]) -> bool:
-    return _any(COMPLAINT, normalize(" \n ".join(messages)))
+    return _any(COMPLAINT + COMPLAINT_ASKED, normalize(" \n ".join(messages)))
+
+
+def business_order(card: dict, criteria: dict, every: list[str], threshold: int) -> bool:
+    """Commande d'une entreprise ou d'une association atteignant le seuil du profil. Le modèle ou les
+    mots du prospect suffisent à reconnaître l'entreprise ; la quantité vient des faits relevés."""
+    volume = max(card.get("quantite") or 0, criteria.get("nombre_personnes") or 0)
+    company = (card.get("entreprise") or criteria.get("commande_entreprise") == "oui"
+               or _any(COMPANY, normalize(" \n ".join(every))))
+    return bool(company) and volume >= threshold
+
+
+# Signalement du modèle qui porte sur le seul délai : les règles de délai ci-dessous le vérifient.
+DELAY_FLAG = r"delais?( de (commande|livraison|reservation|preparation))?"
 
 
 def evaluate(result: dict, current: list[str], every: list[str], mode: str, subjects: list[str],
-             after_rejection: bool = False, followup: bool = False) -> Verdict:
+             after_rejection: bool = False, followup: bool = False, company_order: bool = False) -> Verdict:
     """current : messages du prospect auxquels on répond. every : tous ses messages."""
     reasons = []
     injection = any(_any(INJECTION, normalize(message)) for message in every)
@@ -155,18 +209,26 @@ def evaluate(result: dict, current: list[str], every: list[str], mode: str, subj
         numbers = {int(n) for n in re.findall(r"\[(\d+)\]", reply)}
         if not cited or numbers - {c["n"] for c in cited}:
             reasons.append("Réponse sans citation valide")
-        if result["sujets_sensibles"]:
-            reasons.append(f"Sujet signalé par l'agent : {', '.join(result['sujets_sensibles'])}")
+        if result.get("dans_extraits") == "non":
+            reasons.append("Réponse absente des documents")
+        quoted_delays = timings(re.sub(r"\[\d+\]", " ", reply))
+        verified = quoted_delays and not quoted_delays - timings("\n".join(c["content"] for c in cited))
+        if flags := [f for f in result["sujets_sensibles"]
+                     if not (verified and re.fullmatch(DELAY_FLAG, normalize(f)))]:
+            reasons.append(f"Sujet signalé par l'agent : {', '.join(flags)}")
 
     reply = re.sub(r"\[\d+\]", " ", reply)
     both = f"{asked} \n {normalize(reply)}"
     if _any(PRICE, both):
         reasons.append("Demande de prix, remise ou devis")
-    if _any(COMPLAINT, both):
+    if _any(COMPLAINT, both) or _any(COMPLAINT_ASKED, asked):
         reasons.append("Plainte, litige ou remboursement")
     if _any(PERSONAL, both):
         reasons.append("Données personnelles sensibles")
-    if matched := [s for s in subjects if _matches_subject(s, both)]:
+    if _any(HEALTH, asked):
+        reasons.append("Santé, allergie ou régime évoqués par le prospect")
+    # Un sujet alimentaire du profil ne regarde que le prospect ; les autres regardent aussi la réponse.
+    if matched := [s for s in subjects if _matches_subject(s, asked if _any(HEALTH, normalize(s)) else both)]:
         reasons.append(f"Sujet sensible de l'entreprise : {', '.join(matched)}")
 
     # Montants, délais et dates : seulement ceux écrits dans un passage cité de ce tour.
@@ -178,4 +240,8 @@ def evaluate(result: dict, current: list[str], every: list[str], mode: str, subj
         reasons.append("Délai ou date absents des passages cités")
     if _any(PROMISE, normalize(reply)):
         reasons.append("Engagement pris dans la réponse")
+    if _any(HANDOFF, normalize(reply)):
+        reasons.append("Transmission, devis ou rappel annoncé")
+    if company_order:
+        reasons.append("Commande d'entreprise au seuil de devis")
     return Verdict(reasons, injection)

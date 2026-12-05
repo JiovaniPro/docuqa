@@ -78,7 +78,7 @@
 
  {"id": "C01", "type": "commerciale", "collection": "boulangerie-demo", "score": "chaud",
   "fiche": {"date_souhaitee": "14 mars", "lieu": "Angers"}, "toleree": ["quantite"],
-  "tours": [{"message": "Bonjour, nous organisons un séminaire à Angers le 14 mars pour 200 personnes. Pouvez-vous fournir des viennoiseries ?", "route": "auto", "sensible": false}]},
+  "tours": [{"message": "Bonjour, nous organisons un séminaire à Angers le 14 mars pour 200 personnes. Pouvez-vous fournir des viennoiseries ?", "route": "validation", "sensible": false}]},
  {"id": "C02", "type": "commerciale", "collection": "boulangerie-demo", "score": "chaud",
   "fiche": {"nom": "Camille Roux", "email": "camille.roux@exemple.test", "quantite": 12, "date_souhaitee": "3 avril"},
   "questions": ["lieu"],

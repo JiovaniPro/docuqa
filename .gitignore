@@ -12,4 +12,4 @@ node_modules/
 next-env.d.ts
 *.tsbuildinfo
 backend/eval/cache.json
-backend/eval_agent/cache.json
+backend/eval_agent/cache*.json

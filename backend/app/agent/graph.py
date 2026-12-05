@@ -174,15 +174,20 @@ def _prospect_messages(conversation_id: int) -> tuple[list[str], list[str]]:
     return current, [m["texte"] for m in history if m["auteur"] == "prospect"]
 
 
-def _with_questions(state: State, result: dict, current: list[str], profile) -> tuple[dict, list[str]]:
-    """Ajoute à la réponse les questions que la fiche, désormais complète pour ce tour, justifie."""
-    if result["type"] != "reponse" or policy.is_complaint(current):
-        return result, []
-    row = _one(
+def _card_of(conversation_id: int) -> dict:
+    return _one(
         "SELECT p.* FROM prospects p JOIN conversations c ON c.prospect_id = p.id WHERE c.id = %s",
-        (state["conversation_id"],),
+        (conversation_id,),
     )
-    fields = qualification.questions(row, row["criteres"])
+
+
+def _with_questions(state: State, result: dict, current: list[str], every: list[str], profile) -> tuple[dict, list[str]]:
+    """Ajoute à la réponse les questions que la fiche, désormais complète pour ce tour, justifie."""
+    # Une relance rappelle un échange : elle n'y ajoute aucune question.
+    if result["type"] != "reponse" or state.get("relance") or policy.is_complaint(current):
+        return result, []
+    row = _card_of(state["conversation_id"])
+    fields = qualification.questions(row, row["criteres"], every)
     asked = qualification.sentence(fields, profile.ton)
     if not asked:
         return result, []
@@ -199,10 +204,12 @@ def policy_node(state: State) -> dict:
     try:
         profile = profiles.get(state["collection_id"])
         current, every = _prospect_messages(state["conversation_id"])
-        result, fields = _with_questions(state, result, current, profile)
+        result, fields = _with_questions(state, result, current, every, profile)
+        card = _card_of(state["conversation_id"])
         verdict = policy.evaluate(
             result, current, every, profile.mode_envoi, profile.sujets_sensibles, state["apres_rejet"],
             state.get("relance", False),
+            policy.business_order(card, card["criteres"], every, profile.seuil_quantite_chaud),
         )
     except Exception:  # une règle en panne ne doit jamais laisser partir une réponse
         log.exception("Politique d'envoi en échec")

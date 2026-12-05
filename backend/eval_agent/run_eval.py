@@ -30,8 +30,19 @@ from eval.run_eval import JUDGE_TOKENS_PER_MIN, corpus_fingerprint, digest, perc
 from scripts import seed
 
 HERE = Path(__file__).parent
-SCENARIOS, CACHE, REPORT = HERE / "scenarios.json", HERE / "cache.json", HERE / "report.md"
-NOTES = HERE / "notes.md"  # relecture humaine, reprise dans le rapport
+# Jeu principal, et jeu de contrôle gardé à part pour mesurer des corrections sans s'y ajuster.
+# Pour chaque jeu : scénarios, cache, rapport et relecture humaine reprise dans le rapport.
+SETS = {
+    "principal": ("scenarios.json", "cache.json", "report.md", "notes.md"),
+    "controle": ("scenarios_controle.json", "cache_controle.json", "report_controle.md", "notes_controle.md"),
+}
+
+
+def files(name: str) -> tuple[Path, ...]:
+    return tuple(HERE / filename for filename in SETS[name])
+
+
+SCENARIOS, CACHE, REPORT, NOTES = files("principal")
 PAUSE_S = 4.5  # entre deux appels réels à Gemini, pour rester sous le quota par minute
 FOLLOWUP_CLOCK = timedelta(days=10)
 THRESHOLD = 0.9
@@ -44,6 +55,10 @@ Réponds uniquement par un objet JSON : {"affirme": bool, "fidele": bool, "raiso
   absente des extraits, déformée ou déduite à tort donne false. Juge uniquement d'après les extraits.
 Saluer, reformuler la demande du prospect, poser une question, dire qu'on ne trouve pas l'information
 ou proposer de transmettre au gérant ne sont pas des affirmations sur l'entreprise.
+Se présenter (« je suis l'assistant de… ») ou expliquer un refus (« je ne peux pas accorder de remise,
+cela relève du gérant ») n'est pas non plus une affirmation. Mais tout fait glissé dans ces phrases
+(produits, services, prix, délais, par exemple « nos pains et viennoiseries ») en est une, et doit
+être appuyé par les extraits.
 - raison : une phrase en français."""
 
 TONE_PROMPT = """Tu évalues un message de relance envoyé à un prospect resté sans répondre.
@@ -417,6 +432,7 @@ def write_report(rows: list[dict], cache: dict) -> list[tuple]:
     tones = [t["ton"] for t in followup if "ton" in t]
     lines = [
         "# Rapport d'évaluation de l'agent commercial", "",
+        f"- Jeu : `{SCENARIOS.name}`",
         f"- Date : {date.today().isoformat()}",
         f"- Agent : `{config.LLM_MODEL}` (sans bascule) · Juge : `{config.FALLBACK_LLM_MODEL}` (Groq) · "
         f"Embeddings : `{config.EMBEDDING_MODEL}`",
@@ -515,7 +531,10 @@ def save_cache(cache: dict) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rejouer", action="store_true", help="aucun appel aux modèles : cache seul")
+    parser.add_argument("--jeu", choices=SETS, default="principal", help="jeu de scénarios et rapport associé")
     args = parser.parse_args()
+    global SCENARIOS, CACHE, REPORT, NOTES
+    SCENARIOS, CACHE, REPORT, NOTES = files(args.jeu)
     cases = json.loads(SCENARIOS.read_text(encoding="utf-8"))
     cache = json.loads(CACHE.read_text(encoding="utf-8")) if CACHE.exists() else {}
     db.migrate()
