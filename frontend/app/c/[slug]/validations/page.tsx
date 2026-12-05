@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
-import { Cited, Loading, Page, ScoreBadge, when } from "@/components/Agent";
+import { Cited, Loading, Page, Pill, ScoreBadge, when } from "@/components/Agent";
 import { Shell } from "@/components/Shell";
 import { type Approval, changed, type Run, usePoll } from "@/lib/agent";
 import { api, message } from "@/lib/api";
@@ -39,6 +39,7 @@ function Card({ slug, item }: { slug: string; item: Approval }) {
     <li className="card animate-rise space-y-4 p-4 sm:p-5">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="mr-auto text-lg font-bold break-words">{who}</h3>
+        {item.relance && <Pill style="bg-violet-50 text-violet-900 ring-violet-200">Relance</Pill>}
         <ScoreBadge score={item.score} />
         <span className="text-sm text-slate-600">{when(item.created_at)}</span>
       </div>
@@ -53,7 +54,7 @@ function Card({ slug, item }: { slug: string; item: Approval }) {
       </div>
 
       <div>
-        <p className="text-sm font-semibold">Message du prospect</p>
+        <p className="text-sm font-semibold">{item.relance ? "Dernier message du prospect, resté sans suite" : "Message du prospect"}</p>
         <p className="mt-1 rounded-xl bg-slate-100 p-3 break-words whitespace-pre-wrap">{item.dernier_message}</p>
       </div>
 
@@ -158,6 +159,11 @@ function Card({ slug, item }: { slug: string; item: Approval }) {
           <button type="button" className="btn text-red-800 hover:bg-red-50" disabled={busy} onClick={() => setMode("rejete")}>
             Rejeter avec consigne
           </button>
+          {item.relance && (
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => void decide({ decision: "abandonne" })}>
+              Ne pas relancer
+            </button>
+          )}
           <span className="ml-auto flex gap-4 text-sm font-semibold text-brand-700">
             <Link className="underline" href={`/c/${slug}/prospects/${item.prospect_id}`}>
               Fiche

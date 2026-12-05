@@ -51,6 +51,9 @@ class State(TypedDict):
     raisons: list[str]  # pourquoi la politique demande une validation
     approbation_id: int | None
     apres_rejet: bool
+    relance: bool  # message à l'initiative de l'entreprise : toujours validé
+    sources_exigees: bool  # relance, ou nouvelle proposition après le rejet d'une réponse sourcée
+    refus_citation: int
     envoi: dict | None  # ce qui part réellement
 
 
@@ -152,6 +155,7 @@ def tools_node(state: State) -> dict:
         "messages": answers,
         "passages": turn["passages"],
         "appels_outils": seen,
+        "refus_citation": turn.get("refus_citation", 0),
         "resultat": turn["resultat"],
     }
 
@@ -197,7 +201,8 @@ def policy_node(state: State) -> dict:
         current, every = _prospect_messages(state["conversation_id"])
         result, fields = _with_questions(state, result, current, profile)
         verdict = policy.evaluate(
-            result, current, every, profile.mode_envoi, profile.sujets_sensibles, state["apres_rejet"]
+            result, current, every, profile.mode_envoi, profile.sujets_sensibles, state["apres_rejet"],
+            state.get("relance", False),
         )
     except Exception:  # une règle en panne ne doit jamais laisser partir une réponse
         log.exception("Politique d'envoi en échec")
@@ -214,10 +219,10 @@ def policy_node(state: State) -> dict:
     # La demande de validation est créée ici et non dans le nœud suivant, qui sera rejoué à la reprise.
     with db.connect() as conn:
         approval_id = conn.execute(
-            "INSERT INTO approvals (conversation_id, run_id, raison, reponse_proposee, citations)"
-            " VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            "INSERT INTO approvals (conversation_id, run_id, raison, reponse_proposee, citations, relance)"
+            " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
             (state["conversation_id"], state["run_id"], reasons, result.get("texte", ""),
-             Jsonb(result.get("citations", []))),
+             Jsonb(result.get("citations", [])), state.get("relance", False)),
         ).fetchone()[0]
         conn.execute("UPDATE conversations SET statut = 'a_valider' WHERE id = %s", (state["conversation_id"],))
     return {**done, "raisons": verdict.reasons, "approbation_id": approval_id, "envoi": None}
@@ -234,7 +239,16 @@ def validation_node(state: State) -> dict:
     journal.log_tool(answer["run_id"], "decision_gerant", {"decision": decision}, instruction or text, 0, False)
     turn = {**_fresh_turn(), "run_id": answer["run_id"]}
     if decision == "rejete":
-        return {**turn, "resultat": None, "apres_rejet": True, "messages": [HumanMessage(prompts.rejection(instruction))]}
+        # Les extraits du tour rejeté restent dans l'état : ils demeurent citables sans nouvelle recherche.
+        passages = state["passages"]
+        return {
+            **turn,
+            "resultat": None,
+            "apres_rejet": True,
+            "sources_exigees": state.get("relance", False) or bool(result.get("citations")),
+            "refus_citation": 0,
+            "messages": [HumanMessage(prompts.rejection(instruction, passages))],
+        }
     return {**turn, "envoi": _manual_send(decision, text, result.get("citations", []))}
 
 
@@ -262,7 +276,11 @@ def send_node(state: State) -> dict:
                 " LEFT JOIN agent_profiles a ON a.collection_id = c.collection_id WHERE c.id = %s",
                 (send["texte"], state["conversation_id"]),
             )
-            conn.execute("UPDATE conversations SET statut = 'repondue' WHERE id = %s", (state["conversation_id"],))
+            conn.execute(
+                "UPDATE conversations SET statut = 'repondue', relances_envoyees = relances_envoyees + %s"
+                " WHERE id = %s",
+                (int(state.get("relance", False)), state["conversation_id"]),
+            )
     return {}
 
 
@@ -381,7 +399,7 @@ def _one(sql: str, params: tuple, conn=None) -> dict | None:
         return own.cursor(row_factory=dict_row).execute(sql, params).fetchone()
 
 
-def _open_run(conn, conversation_id: int, trigger: str, approval_id: int | None = None) -> int:
+def open_run(conn, conversation_id: int, trigger: str, approval_id: int | None = None) -> int:
     try:
         return journal.start_run(conversation_id, trigger, conn, approval_id)
     except psycopg.errors.UniqueViolation as exc:
@@ -398,8 +416,9 @@ def _replace_pending(conn, conversation_id: int) -> None:
     conn.execute("UPDATE conversations SET statut = 'ouverte' WHERE id = %s", (conversation_id,))
 
 
-def _turn_input(conversation_id: int, run_id: int, result: dict | None = None, send: dict | None = None,
-                instruction: str | None = None) -> State:
+def turn_input(conversation_id: int, run_id: int, result: dict | None = None, send: dict | None = None,
+               instruction: str | None = None, passages: list[dict] | None = None,
+               followup: bool = False) -> State:
     """État de départ d'un tour, reconstruit depuis la base."""
     row = _one(
         f"SELECT c.collection_id, {', '.join('p.' + f for f in KNOWN_FIELDS)}"
@@ -408,9 +427,11 @@ def _turn_input(conversation_id: int, run_id: int, result: dict | None = None, s
     )
     collection_id = row.pop("collection_id")
     known = {name: value for name, value in row.items() if value is not None}
-    prompt = prompts.messages(profiles.get(collection_id), tools.history(conversation_id), known)
+    build_prompt = prompts.followup if followup else prompts.messages
+    prompt = build_prompt(profiles.get(collection_id), tools.history(conversation_id), known)
+    passages = passages or []
     if instruction:
-        prompt.append(HumanMessage(prompts.rejection(instruction)))
+        prompt.append(HumanMessage(prompts.rejection(instruction, passages, quote=True)))
     return {
         # Le fil garde l'état d'un tour à l'autre : on repart des messages reconstruits depuis la base.
         "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *prompt],
@@ -418,17 +439,20 @@ def _turn_input(conversation_id: int, run_id: int, result: dict | None = None, s
         "conversation_id": conversation_id,
         "run_id": run_id,
         **_fresh_turn(),
-        "passages": [],
+        "passages": passages,
         "champs_manquants": [],
         "resultat": result,
         "raisons": [],
         "approbation_id": None,
         "apres_rejet": bool(instruction),
+        "relance": followup,
+        "sources_exigees": followup or bool(passages),
+        "refus_citation": 0,
         "envoi": send,
     }
 
 
-def _within_daily_cap(conn, cap: int) -> bool:
+def within_daily_cap(conn, cap: int) -> bool:
     """Débite une exécution du jour, en une instruction atomique."""
     return conn.execute(
         "INSERT INTO agent_daily_usage (day, runs) SELECT current_date, 1 WHERE %(cap)s >= 1"
@@ -444,8 +468,8 @@ def receive(conversation_id: int, message: str, daily_cap: int | None = None) ->
         talk = _one("SELECT thread_id FROM conversations WHERE id = %s", (conversation_id,), conn)
         if talk is None:
             raise ValueError(f"Conversation inconnue : {conversation_id}")
-        run_id = _open_run(conn, conversation_id, "message")
-        held = daily_cap is not None and not _within_daily_cap(conn, daily_cap)
+        run_id = open_run(conn, conversation_id, "message")
+        held = daily_cap is not None and not within_daily_cap(conn, daily_cap)
         conn.execute(
             "INSERT INTO messages (conversation_id, auteur, texte) VALUES (%s, 'prospect', %s)",
             (conversation_id, message),
@@ -456,7 +480,7 @@ def receive(conversation_id: int, message: str, daily_cap: int | None = None) ->
         )
     result = {"type": "humain", "raison": "plafond quotidien atteint"} if held else None
     return Job(run_id, conversation_id, talk["thread_id"],
-               lambda: _turn_input(conversation_id, run_id, result=result), held)
+               lambda: turn_input(conversation_id, run_id, result=result), held)
 
 
 def prepare_decision(approval_id: int, decision: str, texte: str | None = None,
@@ -487,7 +511,7 @@ def prepare_decision(approval_id: int, decision: str, texte: str | None = None,
         raise DecisionRefused("Le tour correspondant ne peut plus être repris.", 409)
     final = texte if decision == "modifie" else row["reponse_proposee"]
     with db.connect() as conn:  # ouvrir le tour et décider : les deux, ou rien
-        run_id = _open_run(conn, row["conversation_id"], "reprise", approval_id)
+        run_id = open_run(conn, row["conversation_id"], "reprise", approval_id)
         updated = conn.execute(
             "UPDATE approvals SET decision = %s, texte_final = %s, consigne = %s, decided_at = now()"
             " WHERE id = %s AND decision IS NULL RETURNING id",
@@ -500,6 +524,24 @@ def prepare_decision(approval_id: int, decision: str, texte: str | None = None,
     # Command(resume=...) : la valeur devient le résultat de interrupt() dans le nœud en pause.
     answer = {"decision": decision, "texte": texte, "consigne": consigne or None, "run_id": run_id}
     return Job(run_id, row["conversation_id"], row["thread_id"], lambda: Command(resume=answer))
+
+
+def abandon(approval_id: int) -> None:
+    """« Ne pas relancer » : la proposition de relance est classée, rien ne part."""
+    row = _one("SELECT conversation_id, relance FROM approvals WHERE id = %s", (approval_id,))
+    if row is None:
+        raise DecisionRefused("Demande de validation inconnue.", 404)
+    if not row["relance"]:
+        raise DecisionRefused("Seule une relance peut être abandonnée.", 422)
+    with db.connect() as conn:
+        updated = conn.execute(
+            "UPDATE approvals SET decision = 'abandonne', decided_at = now()"
+            " WHERE id = %s AND decision IS NULL RETURNING id",
+            (approval_id,),
+        ).fetchone()
+        if updated is None:
+            raise DecisionRefused("Cette demande a déjà été traitée ou remplacée.", 409)
+        conn.execute("UPDATE conversations SET statut = 'repondue' WHERE id = %s", (row["conversation_id"],))
 
 
 def prepare_relaunch(run_id: int) -> Job:
@@ -516,26 +558,28 @@ def prepare_relaunch(run_id: int) -> Job:
         raise DecisionRefused("Seul un tour en erreur peut être relancé.", 409)
     conversation_id = row["conversation_id"]
     approval = row["approval_id"] and _one(
-        "SELECT decision, texte_final, consigne, citations FROM approvals WHERE id = %s", (row["approval_id"],)
+        "SELECT decision, texte_final, consigne, citations, relance FROM approvals WHERE id = %s",
+        (row["approval_id"],),
     )
-    if not approval and row["dernier"] != "prospect":
+    followup = row["declencheur"] == "relance" or bool(approval and approval["relance"])
+    if not approval and not followup and row["dernier"] != "prospect":
         raise DecisionRefused("Le prospect a déjà reçu une réponse.", 409)
     with db.connect() as conn:
-        new_id = _open_run(conn, conversation_id, row["declencheur"], row["approval_id"])
+        new_id = open_run(conn, conversation_id, row["declencheur"], row["approval_id"])
         if _one("SELECT 1 FROM agent_runs WHERE conversation_id = %s AND id > %s AND id <> %s",
                 (conversation_id, run_id, new_id), conn):
             raise DecisionRefused("Ce tour a déjà été remplacé par un autre.", 409)
         if _one("SELECT 1 FROM messages WHERE run_id = %s", (run_id,), conn):
             raise DecisionRefused("La réponse de ce tour est déjà partie.", 409)
         _replace_pending(conn, conversation_id)
-    options = {}
+    options = {"followup": followup}
     if approval and approval["decision"] == "rejete":
-        options = {"instruction": approval["consigne"]}
+        options |= {"instruction": approval["consigne"], "passages": approval["citations"]}
     elif approval:
         send = _manual_send(approval["decision"], approval["texte_final"], approval["citations"])
-        options = {"send": send, "result": {"type": "reponse", **send, "sujets_sensibles": []}}
+        options |= {"send": send, "result": {"type": "reponse", **send, "sujets_sensibles": []}}
     return Job(new_id, conversation_id, row["thread_id"],
-               lambda: _turn_input(conversation_id, new_id, **options))
+               lambda: turn_input(conversation_id, new_id, **options))
 
 
 def run_turn(conversation_id: int, message: str, on_update=None) -> dict:

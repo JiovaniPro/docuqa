@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from app import config, db, retrieval
 from app.agent import profiles, qualification
 
+CITATION_REMINDERS = 2  # au-delà, la réponse est acceptée : la politique la signale au gérant
 UNKNOWN = {"", "null", "none", "n/a", "inconnu", "inconnue", "non précisé", "non précisée"}
 # Les modèles écrivent aussi 【1】 ou [1, 2] : tout est ramené à [1][2] avant contrôle.
 CITATION_GROUP = re.compile(r"[\[【]\s*(\d+(?:\s*[,;]\s*\d+)*)\s*[\]】]")
@@ -133,7 +134,7 @@ def _search(args: chercher_dans_documents, turn: dict) -> str:
     blocks = []
     for hit in hits:
         if hit.id not in known:  # le même extrait garde son numéro d'une recherche à l'autre
-            known[hit.id] = len(turn["passages"]) + 1
+            known[hit.id] = max(known.values(), default=0) + 1
             turn["passages"].append(
                 {"n": known[hit.id], "chunk_id": hit.id, "document": hit.filename,
                  "page": hit.page, "content": hit.content}
@@ -198,7 +199,16 @@ def _propose(args: proposer_reponse, turn: dict) -> str:
     passages = {p["n"]: p for p in turn["passages"]}
     if unknown := sorted(cited - passages.keys()):
         numbers = " ".join(f"[{n}]" for n in unknown)
-        raise ToolError(f"Citation inconnue {numbers} : ne citez que les extraits reçus pendant ce tour.")
+        raise ToolError(
+            f"Citation inconnue {numbers} : ne citez que les extraits reçus, ou faites une nouvelle recherche."
+        )
+    if turn.get("sources_exigees") and not cited and turn.get("refus_citation", 0) < CITATION_REMINDERS:
+        turn["refus_citation"] = turn.get("refus_citation", 0) + 1
+        usable = ", ".join(f"[{n}]" for n in sorted(passages)) or "aucun pour l'instant"
+        raise ToolError(
+            "La réponse doit citer au moins un extrait [n] à côté du fait concerné. Extraits utilisables : "
+            f"{usable}. Pour citer autre chose, appelez chercher_dans_documents."
+        )
     _requalify(turn, {"zone_couverte": args.zone_couverte})
     turn["resultat"] = {
         "type": "reponse",

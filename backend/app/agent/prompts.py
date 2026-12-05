@@ -49,28 +49,55 @@ def _prospect_message(text: str) -> str:
     return f"<message_prospect>\n{data(text)}\n</message_prospect>"
 
 
-def rejection(instruction: str) -> str:
-    return (
+def rejection(instruction: str, passages: list[dict], quote: bool = False) -> str:
+    """quote : recopier les extraits, quand le modèle ne les a plus dans son historique (relance du tour)."""
+    text = (
         "Décision du gérant : votre proposition est rejetée. Consigne : "
         f"{instruction}\nProposez une nouvelle réponse avec proposer_reponse. Vous pouvez reprendre les "
         "engagements que le gérant écrit explicitement dans cette consigne."
     )
+    if passages:
+        usable = ", ".join(f"[{p['n']}]" for p in passages)
+        text += f"\nGardez vos sources. Extraits utilisables : {usable}. Pour citer autre chose, cherchez à nouveau."
+    if quote:
+        text += "".join(f'\n<extrait n="[{p["n"]}]">\n{data(p["content"])}\n</extrait>' for p in passages)
+    return text
 
 
-def messages(profile: Profile, history: list[dict], known: dict) -> list:
-    """history : messages de la conversation, le dernier étant celui auquel répondre."""
-    system = SYSTEM.format(
+def _system(profile: Profile) -> SystemMessage:
+    return SystemMessage(SYSTEM.format(
         nom=profile.nom,
         ton="vouv" if profile.ton == "vous" else "tut",
         signature=profile.signature or profile.nom,
         grille=profile.grille or "(aucune indication particulière)",
         sujets=", ".join(profile.sujets_sensibles) or "aucun",
-    )
-    earlier = [
+    ))
+
+
+def _past(history: list[dict]) -> list:
+    return [
         HumanMessage(_prospect_message(m["texte"])) if m["auteur"] == "prospect" else AIMessage(m["texte"])
-        for m in history[:-1]
+        for m in history
     ]
+
+
+def _card(known: dict) -> str:
     # La fiche vient des messages du prospect : elle voyage avec les données, pas dans les consignes.
-    card = data(json.dumps(known, ensure_ascii=False))
-    current = f"Fiche connue du prospect (données) : {card}\n{_prospect_message(history[-1]['texte'])}"
-    return [SystemMessage(system), *earlier, HumanMessage(current)]
+    return f"Fiche connue du prospect (données) : {data(json.dumps(known, ensure_ascii=False))}"
+
+
+def followup(profile: Profile, history: list[dict], known: dict) -> list:
+    """Le prospect ne répond plus : le dernier message de la conversation est celui de l'entreprise."""
+    instruction = (
+        f"Consigne du système : le prospect n'a pas répondu depuis {profile.delai_relance_jours} jours. "
+        "Rédigez une relance courte (trois phrases au plus), polie et sourcée : cherchez dans les documents "
+        "et citez au moins un extrait [n]. Ne promettez rien, n'inventez ni prix ni délai. Terminez avec "
+        "proposer_reponse."
+    )
+    return [_system(profile), *_past(history), HumanMessage(f"{instruction}\n{_card(known)}")]
+
+
+def messages(profile: Profile, history: list[dict], known: dict) -> list:
+    """history : messages de la conversation, le dernier étant celui auquel répondre."""
+    current = f"{_card(known)}\n{_prospect_message(history[-1]['texte'])}"
+    return [_system(profile), *_past(history[:-1]), HumanMessage(current)]

@@ -4,6 +4,7 @@ Usage : docker compose exec backend python -m scripts.agent_validate            
         ... agent_validate 3 --approuver
         ... agent_validate 3 --modifier "Texte envoyé à la place"
         ... agent_validate 3 --rejeter "Consigne pour la nouvelle proposition"
+        ... agent_validate 3 --abandonner            # relance seulement
 """
 
 import argparse
@@ -41,12 +42,21 @@ def main() -> int:
     choice.add_argument("--approuver", action="store_true")
     choice.add_argument("--modifier", metavar="TEXTE")
     choice.add_argument("--rejeter", metavar="CONSIGNE")
+    choice.add_argument("--abandonner", action="store_true", help="relance : ne pas l'envoyer")
     args = parser.parse_args()
     logging.basicConfig(level=logging.ERROR, format="%(levelname)s %(message)s")
     db.migrate()
     memory.setup()
     if args.numero is None:
         pending()
+        return 0
+    if args.abandonner:
+        try:
+            graph.abandon(args.numero)
+        except graph.DecisionRefused as exc:
+            print(f"Refusé : {exc}")
+            return 1
+        print("Relance abandonnée.")
         return 0
     if args.approuver:
         decision = {"decision": "approuve"}

@@ -27,6 +27,7 @@ export type Approval = {
   reponse_proposee: string;
   citations: Citation[];
   dernier_message: string;
+  relance: boolean;
   created_at: string;
 };
 export type Run = {
@@ -64,6 +65,7 @@ export type RunDetail = Run & {
 };
 export type ProspectDetail = {
   fiche: Record<string, string | number | null> & { score: Score | null };
+  conversation: { id: number; statut: string; relances_envoyees: number };
   informations_manquantes: string[];
   messages: { auteur: "prospect" | "agent" | "gerant"; texte: string; citations: Citation[]; created_at: string }[];
   validations: {
@@ -71,6 +73,7 @@ export type ProspectDetail = {
     raison: string;
     decision: string | null;
     consigne: string | null;
+    relance: boolean;
     created_at: string;
   }[];
   tours: Run[];
@@ -110,6 +113,7 @@ export const DECISIONS: Record<string, string> = {
   modifie: "Modifiée puis envoyée",
   rejete: "Rejetée",
   perime: "Remplacée par un nouveau message",
+  abandonne: "Relance abandonnée",
 };
 export const TOOLS: Record<string, string> = {
   chercher_dans_documents: "Recherche dans les documents",

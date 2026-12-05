@@ -133,12 +133,14 @@ def is_complaint(messages: list[str]) -> bool:
 
 
 def evaluate(result: dict, current: list[str], every: list[str], mode: str, subjects: list[str],
-             after_rejection: bool = False) -> Verdict:
+             after_rejection: bool = False, followup: bool = False) -> Verdict:
     """current : messages du prospect auxquels on répond. every : tous ses messages."""
     reasons = []
     injection = any(_any(INJECTION, normalize(message)) for message in every)
     if mode != "auto_si_sur":
         reasons.append("Mode « validation toujours »")
+    if followup:
+        reasons.append("Relance : validation obligatoire")
     if after_rejection:
         reasons.append("Nouvelle proposition après rejet")
     if injection:

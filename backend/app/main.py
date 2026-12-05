@@ -13,7 +13,7 @@ from slowapi.util import get_remote_address
 
 from app import chat, config, db, ingest, workspaces
 from app.access import collection_id, limiter, presented, query
-from app.agent import api, graph, memory, profiles
+from app.agent import api, followups, graph, memory, profiles
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -28,6 +28,16 @@ async def cleanup_forever():
         await asyncio.sleep(config.CLEANUP_INTERVAL_HOURS * 3600)
 
 
+async def followups_forever():
+    """Prépare à intervalle régulier les relances dues (toujours soumises à validation)."""
+    while True:
+        try:
+            await asyncio.to_thread(followups.run_due)
+        except Exception:
+            logging.exception("Passage des relances impossible")
+        await asyncio.sleep(config.FOLLOWUP_INTERVAL_MINUTES * 60)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.migrate()
@@ -38,9 +48,12 @@ async def lifespan(app: FastAPI):
     with db.connect() as conn:
         if count := db.fail_interrupted_runs(conn):
             logging.warning("%d tour(s) d'agent interrompu(s)", count)
-    task = asyncio.create_task(cleanup_forever())
+    tasks = [asyncio.create_task(cleanup_forever())]
+    if config.FOLLOWUP_INTERVAL_MINUTES > 0:
+        tasks.append(asyncio.create_task(followups_forever()))
     yield
-    task.cancel()
+    for task in tasks:
+        task.cancel()
 
 
 app = FastAPI(title="DocuQA", lifespan=lifespan)

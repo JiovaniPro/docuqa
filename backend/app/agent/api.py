@@ -115,7 +115,7 @@ def read_company(request: Request, slug: str):
 @router.get("/contact/conversations/{conversation_id}")
 @limiter.limit(lambda: config.CONTACT_READ_LIMIT)
 def read_conversation(request: Request, conversation_id: int):
-    conversation = conversation_of(conversation_id, request)
+    conversation_of(conversation_id, request)
     running = query(
         "SELECT 1 FROM agent_runs WHERE conversation_id = %s AND statut = 'en_cours'", (conversation_id,)
     )
@@ -123,9 +123,10 @@ def read_conversation(request: Request, conversation_id: int):
         "SELECT auteur, texte, citations, created_at FROM messages WHERE conversation_id = %s ORDER BY id",
         (conversation_id,),
     )
-    # Le prospect ne voit que les messages : ni score, ni raisons de validation, ni trace.
+    # Le prospect ne voit que les messages : ni score, ni raisons, ni trace, ni relance en préparation.
+    answered = bool(messages) and messages[-1]["auteur"] != "prospect"
     return {
-        "statut": "en_cours" if running else "repondu" if conversation["statut"] == "repondue" else "en_attente",
+        "statut": "repondu" if answered else "en_cours" if running else "en_attente",
         "messages": [
             {
                 "auteur": "prospect" if m["auteur"] == "prospect" else "entreprise",
@@ -177,7 +178,7 @@ SELECT r.id, col.slug AS collection, r.conversation_id, c.prospect_id, r.declenc
        r.raison_arret, r.debut, r.fin, r.nb_etapes, r.modele_principal, r.bascule_groq,
        r.statut = 'erreur'
        AND NOT EXISTS (SELECT 1 FROM agent_runs n WHERE n.conversation_id = r.conversation_id AND n.id > r.id)
-       AND (r.approval_id IS NOT NULL OR (SELECT m.auteur FROM messages m
+       AND (r.approval_id IS NOT NULL OR r.declencheur = 'relance' OR (SELECT m.auteur FROM messages m
             WHERE m.conversation_id = r.conversation_id ORDER BY m.id DESC LIMIT 1) = 'prospect')
        AS relancable
 FROM agent_runs r
@@ -195,7 +196,10 @@ def read_prospect(prospect_id: int, request: Request):
         "Prospect inconnu.",
     )
     card = query("SELECT * FROM prospects WHERE id = %s", (prospect_id,))[0]
-    talk = query("SELECT id, statut FROM conversations WHERE prospect_id = %s ORDER BY id", (prospect_id,))[0]
+    talk = query(
+        "SELECT id, statut, relances_envoyees FROM conversations WHERE prospect_id = %s ORDER BY id",
+        (prospect_id,),
+    )[0]
     return {
         "fiche": card,
         "informations_manquantes": qualification.missing(card),
@@ -205,7 +209,7 @@ def read_prospect(prospect_id: int, request: Request):
             (talk["id"],),
         ),
         "validations": query(
-            "SELECT id, run_id, raison, reponse_proposee, decision, texte_final, consigne, created_at,"
+            "SELECT id, run_id, raison, reponse_proposee, relance, decision, texte_final, consigne, created_at,"
             " decided_at FROM approvals WHERE conversation_id = %s ORDER BY id DESC",
             (talk["id"],),
         ),
@@ -220,7 +224,7 @@ def list_approvals(
     waiting = statut == "en_attente"
     return query(
         "SELECT a.id, col.slug AS collection, c.prospect_id, a.conversation_id, a.run_id, p.nom, p.email,"
-        " p.score, a.raison, a.reponse_proposee, a.citations, a.decision, a.texte_final, a.consigne,"
+        " p.score, a.raison, a.reponse_proposee, a.citations, a.relance, a.decision, a.texte_final, a.consigne,"
         " a.created_at, a.decided_at,"
         " (SELECT m.texte FROM messages m WHERE m.conversation_id = c.id AND m.auteur = 'prospect'"
         "   ORDER BY m.id DESC LIMIT 1) AS dernier_message"
@@ -248,6 +252,9 @@ def decide(approval_id: int, body: Decision, request: Request, tasks: Background
         approval_id,
         "Demande de validation inconnue.",
     )
+    if body.decision == "abandonne":  # relance classée sans suite : le graphe n'est pas repris
+        graph.abandon(approval_id)
+        return {"run_id": None}
     job = graph.prepare_decision(approval_id, body.decision, body.texte, body.consigne)
     tasks.add_task(background, job)  # un rejet relance le modèle : plusieurs secondes
     return {"run_id": job.run_id}

@@ -48,6 +48,7 @@ function Detail({ slug, id }: { slug: string; id: string }) {
             <h3 id="talk-title" className="text-lg font-bold">
               Conversation
             </h3>
+            <p className="text-sm text-slate-600">Relances envoyées : {data.conversation.relances_envoyees}</p>
             <ol className="space-y-3">
               {data.messages.map((m, i) => (
                 <li key={i} className={`card p-4 ${m.auteur === "prospect" ? "bg-slate-100" : ""}`}>
@@ -70,6 +71,7 @@ function Detail({ slug, id }: { slug: string; id: string }) {
                   <li key={v.id} className="space-y-1 p-4 text-sm">
                     <p className="flex flex-wrap items-center gap-2">
                       <Pill>{v.decision ? DECISIONS[v.decision] : "En attente"}</Pill>
+                      {v.relance && <span className="font-semibold">Relance</span>}
                       <span className="text-slate-600">{when(v.created_at)}</span>
                       {!v.decision && (
                         <Link href={`/c/${slug}/validations`} className="font-semibold text-brand-700 underline">

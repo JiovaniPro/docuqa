@@ -238,3 +238,78 @@ def test_the_server_prepares_the_checkpoint_tables_at_startup(client, monkeypatc
     with TestClient(main.app):
         pass
     assert called
+
+
+# ------------------------------------------------------------ citations après un rejet
+
+
+def rejected(agent, monkeypatch, *replies):
+    from app import llm
+    from test_agent_graph import Model
+
+    held = waiting(agent)  # recherche puis réponse citant [1]
+    model = Model(*replies)
+    monkeypatch.setattr(llm, "chat_with_tools", model)
+    again = graph.decide(held, "rejete", consigne="Plus court")
+    return approval(again["approbation"]["id"]), model, again
+
+
+def citations(approval_id):
+    return [c["n"] for c in sql("SELECT citations FROM approvals WHERE id = %s", (approval_id,))[0][0]]
+
+
+def test_after_a_rejection_the_earlier_passages_remain_citable_without_searching(agent, monkeypatch):
+    saved, model, again = rejected(agent, monkeypatch, ai(propose("Oui [1].")))
+    assert saved["propose"] == "Oui [1]." and citations(again["approbation"]["id"]) == [1]
+    assert "Extraits utilisables : [1]" in model.seen[0][-1].content
+    assert len(agent.searched) == 1  # aucune nouvelle recherche
+
+
+def test_a_new_proposal_that_drops_its_sources_is_sent_back(agent, monkeypatch):
+    saved, model, again = rejected(agent, monkeypatch, ai(propose("Je vous rappelle.", ())), ai(propose("Oui [1].")))
+    refusal = model.seen[1][-1].content
+    assert "au moins un extrait" in refusal and "[1]" in refusal and "chercher_dans_documents" in refusal
+    assert citations(again["approbation"]["id"]) == [1]
+
+
+def test_citing_something_else_requires_a_new_search(agent, monkeypatch):
+    saved, model, again = rejected(
+        agent, monkeypatch,
+        ai(propose("Autre chose [7].", (7,))), ai(search("sans gluten")), ai(propose("Aucun produit [2].", (2,))),
+    )
+    assert "[7]" in model.seen[1][-1].content and "recherche" in model.seen[1][-1].content
+    assert citations(again["approbation"]["id"]) == [2] and len(agent.searched) == 2
+
+
+def test_a_model_that_insists_ends_up_in_the_queue_flagged(agent, monkeypatch):
+    saved, model, again = rejected(
+        agent, monkeypatch, ai(propose("Un.", ())), ai(propose("Deux.", ())), ai(propose("Trois.", ()))
+    )
+    assert saved["propose"] == "Trois." and "sans citation" in saved["raison"] and len(model.seen) == 3
+
+
+def test_a_rejected_reply_without_sources_does_not_require_any(agent, monkeypatch):
+    from app import llm
+    from test_agent_graph import Model
+
+    first, _ = agent(ai(propose("Nous revenons vers vous.", ())), message=PRICE)
+    model = Model(ai(propose("Très bien.", ())))
+    monkeypatch.setattr(llm, "chat_with_tools", model)
+    graph.decide(first["approbation"]["id"], "rejete", consigne="Plus chaleureux")
+    assert len(model.seen) == 1
+
+
+def test_a_relaunched_rejection_keeps_the_cited_passages(agent, monkeypatch):
+    from app import llm
+    from test_agent_graph import Model
+
+    held = waiting(agent)
+    monkeypatch.setattr(llm, "chat_with_tools", Model(ValueError("coupure")))
+    with pytest.raises(ValueError):
+        graph.decide(held, "rejete", consigne="Plus court")
+    model = Model(ai(propose("Oui [1].")))
+    monkeypatch.setattr(llm, "chat_with_tools", model)
+    run = sql("SELECT max(id) FROM agent_runs")[0][0]
+    again = graph.execute(graph.prepare_relaunch(run))
+    assert citations(again["approbation"]["id"]) == [1] and len(agent.searched) == 1
+    assert "Livraison dans un rayon de 8 km." in model.seen[0][-1].content

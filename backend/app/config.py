@@ -40,4 +40,7 @@ CONTACT_RATE_LIMIT = os.getenv("CONTACT_RATE_LIMIT") or "5/minute;30/day"
 CONTACT_READ_LIMIT = os.getenv("CONTACT_READ_LIMIT") or "60/minute"
 CONTACT_MESSAGES_PER_CONVERSATION = int(os.getenv("CONTACT_MESSAGES_PER_CONVERSATION") or 20)  # par 24 h
 AGENT_DAILY_RUNS = int(os.getenv("AGENT_DAILY_RUNS") or 100)  # tous prospects réunis ; protège les quotas
+# Relances : fréquence du passage (0 = désactivé) et nombre maximal lancé à chaque passage.
+FOLLOWUP_INTERVAL_MINUTES = float(os.getenv("FOLLOWUP_INTERVAL_MINUTES") or 60)
+FOLLOWUP_BATCH = int(os.getenv("FOLLOWUP_BATCH") or 5)
 MIN_SIMILARITY = float(os.getenv("MIN_SIMILARITY") or 0.55)
