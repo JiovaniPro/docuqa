@@ -16,6 +16,8 @@ export function ContactChat({
   accent,
   compact = false,
   active = true,
+  prefill,
+  suggestions = [],
 }: {
   slug: string;
   company?: string;
@@ -24,6 +26,9 @@ export function ContactChat({
   compact?: boolean;
   /** Faux quand le widget est fermé : on ne relit plus la conversation. */
   active?: boolean;
+  /** Question proposée par la page : écrite dans le champ, jamais envoyée d'office. */
+  prefill?: { text: string; id: number };
+  suggestions?: string[];
 }) {
   const talk = useTalk(slug);
   const field = useId();
@@ -31,6 +36,12 @@ export function ContactChat({
   const [view, setView] = useState<Conversation & { id: number }>();
   const [attempt, setAttempt] = useState(0);
   const [text, setText] = useState("");
+  const [applied, setApplied] = useState(0);
+  if (prefill && prefill.id !== applied) {
+    // Ajustement pendant le rendu : la voie recommandée par React, plutôt qu'un effet.
+    setApplied(prefill.id);
+    setText(prefill.text);
+  }
   const [trap, setTrap] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -75,6 +86,13 @@ export function ContactChat({
     };
   }, [slug, talk, attempt, active]);
 
+  // Chargée à la première ouverture : la saisie prend le focus dès qu'elle apparaît.
+  useEffect(() => {
+    if (!compact) return;
+    const frame = requestAnimationFrame(() => document.getElementById(field)?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [compact, field]);
+
   // Dans le widget, le dernier message reste visible.
   useEffect(() => {
     if (active && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
@@ -118,9 +136,20 @@ export function ContactChat({
     <div className={compact ? "flex min-h-0 flex-1 flex-col" : "flex flex-1 flex-col gap-4"}>
       <div ref={scroller} className={compact ? "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4" : "contents"}>
         {compact && !count && (
-          <p className="card mr-auto max-w-[92%] rounded-bl-md px-4 py-3 text-sm">
-            Bonjour ! Posez votre question sur nos produits, nos horaires ou la livraison.
-          </p>
+          <div className="space-y-3">
+            <p className="card mr-auto max-w-[92%] rounded-bl-md px-4 py-3 text-sm">
+              Bonjour ! Posez votre question sur nos produits, nos horaires ou la livraison.
+            </p>
+            <ul aria-label="Questions fréquentes" className="flex flex-wrap gap-2">
+              {suggestions.map((s) => (
+                <li key={s}>
+                  <button type="button" className="min-h-9 cursor-pointer rounded-full border border-slate-300 bg-white px-3 text-left text-xs font-semibold hover:border-brand-600" onClick={() => setText(s)}>
+                    {s}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         <ol aria-label="Conversation" aria-live="polite" className="flex flex-col gap-3">
           {shown?.messages.map((m, i) =>
@@ -132,7 +161,7 @@ export function ContactChat({
             ) : (
               <li key={i} className="card mr-auto max-w-[92%] animate-rise rounded-bl-md px-4 py-3">
                 <p className="mb-1 text-xs font-bold text-slate-600">{company}</p>
-                <Cited text={m.texte} citations={m.citations} />
+                <Cited text={m.texte} citations={m.citations} chips={compact} />
               </li>
             ),
           )}
@@ -141,14 +170,24 @@ export function ContactChat({
         <div role="status" className="empty:hidden">
           {writing ? (
             <p className="card flex items-center gap-3 px-4 py-3 text-sm font-medium">
-              <span aria-hidden="true" className="size-4 animate-spin rounded-full border-2 border-slate-500 border-t-transparent" />
+              <span aria-hidden="true" className="flex gap-1">
+                {[0, 150, 300].map((delay) => (
+                  <span key={delay} className="size-2 animate-pulse rounded-full bg-brand-700" style={{ animationDelay: `${delay}ms`, animationDuration: "900ms" }} />
+                ))}
+              </span>
               L’assistant rédige sa réponse…
             </p>
           ) : shown?.statut === "en_attente" ? (
-            <div className="card flex flex-wrap items-center gap-3 px-4 py-3">
-              <p className="mr-auto text-sm font-medium">
-                {compact && <strong className="block">Transmis au gérant</strong>}
+            <div className="card flex animate-rise flex-wrap items-center gap-3 px-4 py-3">
+              {compact && (
+                <span aria-hidden="true" className="grid size-10 place-items-center rounded-full bg-brand-100 text-brand-900">
+                  <Icon name="check" />
+                </span>
+              )}
+              <p className="mr-auto min-w-0 flex-1 text-sm font-medium">
+                {compact && <strong className="block">Transmis à l’équipe</strong>}
                 {notice || WAITING}
+                {compact && <span className="mt-1 block text-xs font-normal text-slate-600">Une personne relit votre demande ; la réponse arrivera ici.</span>}
               </p>
               <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>
                 Actualiser

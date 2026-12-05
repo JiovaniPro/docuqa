@@ -260,6 +260,13 @@ En deux temps. **Vitrine et widget** (frontend uniquement) :
 - envoi par `smtplib`, **jamais bloquant** : un échec d'envoi ne change rien au tour de l'agent ;
 - **aucun e-mail aux prospects** : leurs envois restent simulés. Seule exception au « hors périmètre » du § 11.
 
+**Mode « Voir les coulisses »** (avec les alertes, après l'évaluation) :
+- dans le widget et la page contact, un bouton « Voir les coulisses » ouvre un panneau sur **la conversation du visiteur uniquement**, avec son jeton de conversation existant : étapes de l'agent (outils appelés, passages trouvés avec leurs sources), score et sa raison, décision de la politique et sa raison (« envoyé seul » ou « transmis à l'équipe : remise demandée »…) ;
+- proposition en attente et **collection de démo** : bouton « Jouer le gérant » (approuver, modifier, rejeter avec consigne), limité à la conversation du jeton. Le panneau explique que dans la vraie vie, le gérant reçoit une alerte et décide depuis le back-office ;
+- **espaces privés** : pas de « Jouer le gérant » ; les coulisses ne sont visibles que du propriétaire, via le back-office ;
+- sécurité : aucune donnée d'une autre conversation (un jeton n'y donne jamais accès : **404**), routes protégées par le jeton, limites de débit, ni texte des consignes système ni clés dans les réponses ;
+- un lien discret « Back-office (code requis) » pour le propriétaire, et un lien vers DocuQA (recherche dans les documents).
+
 ### Phase 8 — Production
 - Mise à jour de `docker-compose.prod.yml`, Caddyfile (route `/contact`), `.env.prod.example`, `DEPLOY.md`, `LIMITES.md`. Test de la pile de production en local.
 

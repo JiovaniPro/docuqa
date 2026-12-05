@@ -1,0 +1,140 @@
+/* Habillage des vitrines. Chaque marque redéfinit ses jetons sur .shop ; le widget, ses sources et
+   le panneau de lecture en héritent, car les classes Tailwind lisent ces variables. */
+.shop {
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  background: var(--page);
+  color: var(--text);
+  font-family: var(--body);
+  overflow-x: clip;
+}
+.shop-boulangerie {
+  --page: #fbf4e6;
+  --text: #3a2515;
+  --head: #2c170a;
+  --accent: #8a4308;
+  --glow: #f0b552;
+  --color-brand-100: #fbe3b4;
+  --color-brand-300: #f0b552;
+  --color-brand-600: #a55a12;
+  --color-brand-700: #8a4308;
+  --color-brand-900: #4a2405;
+  --color-ink: #2c170a;
+}
+.shop-cordelune {
+  --page: #f3f4f1;
+  --text: #1c2b27;
+  --head: #0e251e;
+  --accent: #1d5c45;
+  --glow: #eba64a;
+  --color-brand-100: #d5ebe1;
+  --color-brand-300: #eba64a;
+  --color-brand-600: #1d5c45;
+  --color-brand-700: #174b38;
+  --color-brand-900: #0e3326;
+  --color-ink: #0e251e;
+}
+.shop :is(h1, h2, h3, h4, .display, .wordmark) {
+  font-family: var(--title);
+}
+.shop-cordelune :is(h1, h2, .display, .wordmark) {
+  font-stretch: 118%;
+  font-weight: 750;
+  letter-spacing: -0.025em;
+}
+.shop-boulangerie :is(h1, h2, h3, h4, .display, .wordmark) {
+  font-weight: 400;
+  letter-spacing: -0.01em;
+}
+.banner { background: var(--glow); color: #231305; }
+@layer components {
+  .shop :is(h2, h3, h4) { color: var(--head); }
+}
+.topbar { background: var(--head); color: #fff; }
+.wordmark { font-size: 1.15rem; color: #fff; }
+.navlink { color: rgb(255 255 255 / 0.85); background: linear-gradient(var(--glow), var(--glow)) 50% 100% / 0 2px no-repeat; transition: background-size 0.35s var(--ease), color 0.2s; }
+.navlink:hover { color: #fff; background-size: 70% 2px; }
+.shop section { scroll-margin-top: 1rem; }
+
+/* Boutons */
+.cta, .cta-ghost, .cta-solid, .chip {
+  display: inline-flex; min-height: 3rem; cursor: pointer; align-items: center; justify-content: center; gap: 0.5rem;
+  border-radius: 999px; padding: 0.7rem 1.4rem; font-weight: 700; font-size: 0.95rem; text-align: left;
+  transition: transform 0.35s var(--ease), background-color 0.2s, box-shadow 0.35s var(--ease);
+}
+.cta { background: var(--glow); color: #231305; }
+.cta-solid { background: var(--accent); color: #fff; }
+.cta-ghost { border: 1.5px solid currentColor; }
+.chip { border: 1px solid rgb(255 255 255 / 0.35); color: #fff; font-weight: 600; font-size: 0.9rem; }
+.chip:hover { background: rgb(255 255 255 / 0.12); }
+.ask { display: inline-flex; min-height: 2.75rem; cursor: pointer; align-items: center; font-size: 0.875rem; font-weight: 700; color: var(--accent); text-align: left; text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; }
+.ask:hover { text-decoration-thickness: 2px; }
+.cta:hover, .cta-solid:hover, .cta-ghost:hover, .chip:hover { transform: translateY(-2px); }
+.cta:hover, .cta-solid:hover { box-shadow: 0 14px 28px -14px rgb(0 0 0 / 0.5); }
+
+/* Photos : le dégradé de la marque sert de fond d'attente et de secours. */
+@layer components {
+  .photo { position: relative; overflow: hidden; background: linear-gradient(135deg, var(--head), var(--accent) 60%, var(--glow)); }
+  .photo img[data-failed] { opacity: 0; }
+}
+.zoom img { transition: transform 0.7s var(--ease); }
+.zoom-host:hover .zoom img { transform: scale(1.06); }
+
+/* Hero : voile pour la lisibilité, texte posé sur la photo. */
+.hero { position: relative; isolation: isolate; overflow: hidden; background: var(--head); color: #fff; }
+.hero > .photo { position: absolute; inset: 0; z-index: -2; }
+.hero::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, rgb(10 6 3 / 0.86), rgb(10 6 3 / 0.55) 55%, rgb(10 6 3 / 0.25)), linear-gradient(0deg, rgb(10 6 3 / 0.6), transparent 55%); }
+.hero h1, .hero h1 span { color: #fff; }
+/* Cordelune, grand écran : la photo laisse la gauche au titre, la randonneuse reste visible. */
+@media (min-width: 1024px) {
+  .shop-cordelune .hero > .photo { left: 24%; }
+  .shop-cordelune .hero::after { background: linear-gradient(90deg, rgb(14 37 30) 24%, rgb(14 37 30 / 0.9) 31%, rgb(14 37 30 / 0.72) 40%, rgb(14 37 30 / 0.45) 49%, rgb(14 37 30 / 0.18) 59%, transparent 72%), linear-gradient(0deg, rgb(10 6 3 / 0.45), transparent 45%); }
+}
+
+.assistant { background: var(--head); color: #fff; }
+.accent-text { color: var(--glow); }
+.bubble-me { background: var(--accent); }
+.source-chip { background: var(--color-brand-100); color: var(--color-brand-900); }
+.rows > div + div { border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
+.footer { background: var(--head); color: #fff; }
+
+/* Texture de farine et de papier, générée en SVG : aucune image à télécharger. */
+.grain { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .45 0 0 0 0 .27 0 0 0 0 .1 0 0 0 .14 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+
+/* Mouvement : seulement si la personne l'accepte. Le contenu est visible sans lui. */
+@media (prefers-reduced-motion: no-preference) {
+  html:has(.shop) { scroll-behavior: smooth; }
+  /* Entrée du hero : déplacement sans fondu, le texte est lisible dès le premier affichage. */
+  .rise { animation: shop-rise 0.9s var(--ease) both; }
+  .rise-2 { animation-delay: 0.1s; }
+  .rise-3 { animation-delay: 0.2s; }
+  .hero > .photo img { animation: shop-settle 2.2s var(--ease) both; }
+  .float { animation: shop-float 7s ease-in-out infinite; }
+  @supports (animation-timeline: view()) {
+    .reveal { animation: shop-reveal linear both; animation-timeline: view(); animation-range: entry 0% entry 40%; }
+    .reveal:nth-child(2n) { animation-range: entry 8% entry 52%; }
+    .reveal .photo img { animation: shop-fade-in linear both; animation-timeline: view(); animation-range: entry 0% entry 60%; }
+    .parallax img { animation: shop-drift linear both; animation-timeline: view(); }
+    .hero > .photo { animation: shop-depth linear both; animation-timeline: scroll(root); animation-range: 0 100vh; }
+  }
+}
+@keyframes shop-rise { from { transform: translateY(1.5rem); } }
+@keyframes shop-settle { from { transform: scale(1.09); } }
+@keyframes shop-float { 50% { transform: translateY(-10px) rotate(3deg); } }
+@keyframes shop-reveal { from { transform: translateY(3.5rem) scale(0.97); } }
+@keyframes shop-fade-in { from { opacity: 0.15; } }
+@keyframes shop-drift { from { transform: translateY(-5%) scale(1.12); } to { transform: translateY(5%) scale(1.12); } }
+@keyframes shop-depth { to { transform: translateY(14%); } }
+
+/* ------------------------------------------------------------------ widget */
+.shop .widget { font-family: var(--body); }
+.shop .bubble-button::before { content: ""; position: absolute; inset: -4px; border-radius: 999px; border: 2px solid var(--glow); opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .shop .bubble-button { transition: transform 0.35s var(--ease); }
+  .shop .bubble-button:hover { transform: scale(1.07); }
+  .shop .bubble-button[aria-expanded="false"]::before { animation: shop-ring 2.4s var(--ease) 1.2s 3; }
+  .shop .widget[open] { animation: shop-open 0.34s var(--ease); transform-origin: bottom right; }
+  @media (max-width: 639px) { .shop .widget[open] { animation: shop-fade 0.24s ease-out; } }
+}
+@keyframes shop-ring { from { opacity: 0.9; transform: scale(0.95); } to { opacity: 0; transform: scale(1.5); } }
+@keyframes shop-open { from { opacity: 0; transform: translateY(16px) scale(0.95); } }
+@keyframes shop-fade { from { opacity: 0; } }

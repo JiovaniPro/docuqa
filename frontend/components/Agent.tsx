@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Answer } from "@/components/Answer";
+import { Icon } from "@/components/Icons";
 import { SourcePanel } from "@/components/SourcePanel";
 import { asSource, type Citation, type Score, SCORES } from "@/lib/agent";
 import type { Source } from "@/lib/api";
@@ -21,11 +22,23 @@ export function ScoreBadge({ score }: { score: Score | null }) {
 }
 
 /** Texte avec citations cliquables, ouvrant le passage comme dans la discussion DocuQA. */
-export function Cited({ text, citations }: { text: string; citations: Citation[] }) {
+export function Cited({ text, citations, chips = false }: { text: string; citations: Citation[]; chips?: boolean }) {
   const [source, setSource] = useState<Source | null>(null);
   return (
     <>
       <Answer text={text} sources={citations.map(asSource)} onCite={setSource} />
+      {chips && citations.length > 0 && (
+        <ul aria-label="Sources" className="mt-2 flex flex-wrap gap-2">
+          {citations.map((c) => (
+            <li key={c.n}>
+              <button type="button" onClick={() => setSource(asSource(c))} className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full bg-brand-100 px-3 text-xs font-bold break-all text-brand-900 transition-transform hover:-translate-y-0.5">
+                <Icon name="file" className="size-3.5" />
+                {c.document}, p. {c.page}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {source && <SourcePanel source={source} onClose={() => setSource(null)} />}
     </>
   );
