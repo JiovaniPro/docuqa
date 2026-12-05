@@ -3,3 +3,5 @@ __pycache__
 eval/cache.json
 eval/*.tmp
 .env*
+eval_agent/cache.json
+eval_agent/*.tmp
