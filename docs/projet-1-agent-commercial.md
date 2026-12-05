@@ -247,6 +247,19 @@ Un jeu d'au moins **30 scénarios** par écrit (`backend/eval_agent/scenarios.js
 ### Phase 7 — Évaluation
 - § 8 complet, rapport chiffré, recommandations de réglage (sans surapprendre sur le jeu).
 
+### Phase 7 bis — Vitrine, widget et alertes au gérant
+En deux temps. **Vitrine et widget** (frontend uniquement) :
+- une page vitrine par entreprise de démo (`/demo/<entreprise>`), construite à partir de ses documents fictifs : présentation, produits, horaires, zone de livraison. Une seule page aux couleurs de l'entreprise. Pas de panier, pas de paiement, pas de comptes ;
+- un widget de discussion (bulle en bas à droite, ouvrable et fermable, utilisable au clavier et sur mobile) qui appelle l'API contact existante : indicateur de rédaction, réponse avec sources cliquables, ou « transmis au gérant ». La conversation survit à un rechargement ;
+- la page `/contact/<entreprise>` reste pour les espaces privés.
+
+**Alertes au gérant** (après l'évaluation) :
+- e-mail d'alerte au gérant, vers un **destinataire unique** lu dans `.env` ;
+- plafond de **20 alertes par jour** ;
+- contenu minimal, **sans aucune donnée du prospect** ;
+- envoi par `smtplib`, **jamais bloquant** : un échec d'envoi ne change rien au tour de l'agent ;
+- **aucun e-mail aux prospects** : leurs envois restent simulés. Seule exception au « hors périmètre » du § 11.
+
 ### Phase 8 — Production
 - Mise à jour de `docker-compose.prod.yml`, Caddyfile (route `/contact`), `.env.prod.example`, `DEPLOY.md`, `LIMITES.md`. Test de la pile de production en local.
 
@@ -266,4 +279,4 @@ Un jeu d'au moins **30 scénarios** par écrit (`backend/eval_agent/scenarios.js
 
 ## 11. Hors périmètre (à ne pas faire)
 
-Vrais e-mails (SMTP, Gmail), WhatsApp, appels vocaux, CRM externe, comptes utilisateurs, multi-agents, tableau de bord de supervision complet (c'est la brique 3). On pourra y revenir plus tard.
+Vrais e-mails aux prospects (SMTP, Gmail ; seule l'alerte au gérant de la phase 7 bis en envoie), WhatsApp, appels vocaux, CRM externe, comptes utilisateurs, multi-agents, tableau de bord de supervision complet (c'est la brique 3). On pourra y revenir plus tard.
